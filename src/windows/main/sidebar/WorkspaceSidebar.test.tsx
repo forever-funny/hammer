@@ -1,0 +1,321 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import "@/i18n";
+import { useAppConfigStore } from "@/stores/appConfigStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { clearAllProjectStores, getOrCreateProjectStore } from "@/stores/projectStoreFactory";
+import { TitleBar } from "@/windows/project/layout/TitleBar";
+import { WorkspaceSidebar } from "./WorkspaceSidebar";
+
+const mockInvoke = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => mockInvoke(...args),
+  convertFileSrc: (p: string) => `asset://${p}`,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isMaximized: vi.fn().mockResolvedValue(false),
+    onResized: vi.fn().mockResolvedValue(() => {}),
+    toggleMaximize: vi.fn().mockResolvedValue(undefined),
+    minimize: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+  }),
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/windows/project/editor/monacoModels", () => ({
+  buildProjectModelUri: (pid: string, rel: string) => ({
+    toString: () => `hammer://project/${pid}/${rel}`,
+  }),
+  buildLooseModelUri: (fid: string, name: string) => ({
+    toString: () => `hammer://loose/${fid}/${name}`,
+  }),
+  disposeModelByUri: vi.fn(),
+  disposeProjectModels: vi.fn(),
+  disposeLooseModel: vi.fn(),
+}));
+
+describe("WorkspaceSidebar accordion and loose files", () => {
+  beforeEach(() => {
+    clearAllProjectStores();
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "fs_list_dir") return Promise.resolve([]);
+      if (cmd === "project_info") {
+        return Promise.resolve({
+          id: "p2",
+          root: "D:/work/notes",
+          name: "notes",
+          kind: "folder",
+          repoRoot: null,
+          repoName: null,
+          viewPrefix: "",
+          modules: [],
+        });
+      }
+      if (cmd === "project_ui_load") return Promise.resolve({ alwaysSelectOpenFile: false });
+      return Promise.resolve(undefined);
+    });
+
+    useAppConfigStore.setState({
+      gitEnv: { available: true, path: "git", version: "2.55.0", tooOld: false, checked: true },
+    });
+
+    const store1 = getOrCreateProjectStore("p1");
+    store1.setState({
+      initialized: true,
+      projectInfo: {
+        id: "p1",
+        root: "D:/github/hammer",
+        name: "hammer",
+        kind: "git",
+        repoRoot: "D:/github/hammer",
+        repoName: "hammer",
+        viewPrefix: "",
+        modules: [],
+      },
+      status: {
+        isGitRepo: true,
+        branch: "main",
+        headOid: "abc123",
+        upstream: "origin/main",
+        ahead: 2,
+        behind: 1,
+        isDetached: false,
+        isUnborn: false,
+        opState: "none",
+        entries: [
+          { path: "a.ts", origPath: null, status: "modified", indexCode: ".", worktreeCode: "M", isUntracked: false, isStaged: false },
+          { path: "b.ts", origPath: null, status: "modified", indexCode: ".", worktreeCode: "M", isUntracked: false, isStaged: false },
+          { path: "c.ts", origPath: null, status: "untracked", indexCode: "?", worktreeCode: "?", isUntracked: true, isStaged: false },
+        ],
+        dirStatuses: {},
+      },
+    });
+
+    useWorkspaceStore.setState({
+      workspace: {
+        version: 1,
+        projects: [
+          {
+            id: "p1",
+            path: "D:/github/hammer",
+            name: "hammer",
+            kind: "git",
+            missing: false,
+            loaded: true,
+            cachedBranch: "main",
+            cachedAhead: 2,
+            cachedBehind: 1,
+            cachedChanges: 2,
+          },
+          {
+            id: "p2",
+            path: "D:/work/notes",
+            name: "notes",
+            kind: "folder",
+            missing: false,
+            loaded: false,
+          },
+        ],
+        files: [
+          {
+            id: "f1",
+            path: "D:/tmp/app.yaml",
+            name: "app.yaml",
+            missing: false,
+          },
+        ],
+        active: { project: "p1" },
+        sidebarWidth: 280,
+        projectsCollapsed: false,
+        filesCollapsed: false,
+      },
+      expandedProjectId: "p1",
+    });
+  });
+
+  it("hides Git metadata and file tree action strip in sidebar, renders loose files, and toggles accordion", () => {
+    const store1 = getOrCreateProjectStore("p1");
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    // Project rows omit right-side Git branch/ahead/behind/changes metadata
+    expect(screen.getByText("hammer")).toBeInTheDocument();
+    expect(screen.queryByText("main")).not.toBeInTheDocument();
+    expect(screen.queryByText("↑2")).not.toBeInTheDocument();
+    expect(screen.queryByText("↓1")).not.toBeInTheDocument();
+    expect(screen.queryByText("•2")).not.toBeInTheDocument();
+    expect(screen.getByText("notes")).toBeInTheDocument();
+
+    // Compact tree header strip ("文件树" / "联动") is removed
+    expect(screen.queryByText("文件树")).not.toBeInTheDocument();
+    expect(screen.queryByText("联动")).not.toBeInTheDocument();
+
+    // Loose file group shows standalone file
+    expect(screen.getByText("app.yaml")).toBeInTheDocument();
+
+    // Clicking active project row collapses its accordion tree without changing active project
+    fireEvent.click(screen.getByTestId("sidebar-project-p1"));
+    expect(useWorkspaceStore.getState().expandedProjectId).toBeNull();
+    expect(useWorkspaceStore.getState().workspace.active).toEqual({ project: "p1" });
+
+    // Clicking again re-expands it
+    fireEvent.click(screen.getByTestId("sidebar-project-p1"));
+    expect(useWorkspaceStore.getState().expandedProjectId).toBe("p1");
+  });
+
+  it("always auto-locates active tab in ProjectTree by expanding ancestor directories", async () => {
+    const store1 = getOrCreateProjectStore("p1");
+    store1.setState({
+      tabs: [
+        {
+          kind: "file",
+          id: "file:src/nested/demo.ts",
+          relPath: "src/nested/demo.ts",
+          title: "demo.ts",
+          content: null,
+          loading: false,
+          currentText: "",
+          savedText: "",
+          encoding: "UTF-8",
+          hasBom: false,
+          eol: "LF",
+          mtimeMs: 0,
+          markdownMode: "source",
+          svgAsSource: false,
+          deletedExternally: false,
+          bannerDismissed: false,
+          cursorLine: 1,
+          cursorCol: 1,
+        },
+      ],
+      activeTabId: "file:src/nested/demo.ts",
+    });
+
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    await waitFor(() => {
+      expect(store1.getState().expandedDirs.has("src")).toBe(true);
+      expect(store1.getState().expandedDirs.has("src/nested")).toBe(true);
+    });
+  });
+
+  it("shows ahead, behind, and tracked change count on topbar branch button", () => {
+    const store1 = getOrCreateProjectStore("p1");
+    render(<TitleBar activeProjectStore={store1} />);
+
+    const branchBtn = document.querySelector('[data-branches-trigger="topbar"]');
+    expect(branchBtn).not.toBeNull();
+    expect(branchBtn?.textContent).toContain("main");
+    expect(branchBtn?.textContent).toContain("↑2");
+    expect(branchBtn?.textContent).toContain("↓1");
+    expect(branchBtn?.textContent).toContain("•2");
+  });
+
+  it("ignores legacy alwaysSelectOpenFile: false from persisted ui.json on init", async () => {
+    const store2 = getOrCreateProjectStore("p2");
+    await store2.getState().init();
+    expect(store2.getState().alwaysSelectOpenFile).toBe(true);
+  });
+
+  it("creates a Notepad++-style temporary file when clicking + next to Files group", async () => {
+    const tempEntry = {
+      id: "temp-abc123",
+      path: "",
+      name: "未命名 1",
+      missing: false,
+      temporary: true,
+    };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "fs_list_dir") return Promise.resolve([]);
+      if (cmd === "workspace_create_temp_file") return Promise.resolve(tempEntry);
+      if (cmd === "workspace_get") {
+        const cur = useWorkspaceStore.getState().workspace;
+        return Promise.resolve({
+          ...cur,
+          files: [...cur.files, tempEntry],
+          active: { file: tempEntry.id },
+        });
+      }
+      if (cmd === "loose_ui_load") return Promise.resolve({});
+      if (cmd === "fs_read_file") {
+        return Promise.resolve({
+          relPath: "",
+          kind: "text",
+          text: "",
+          encoding: "UTF-8",
+          hasBom: false,
+          eol: "LF",
+          size: 0,
+          mtimeMs: 0,
+          readonly: false,
+          mime: null,
+          isSvg: false,
+          absPath: "",
+        });
+      }
+      if (cmd === "fs_draft_load") return Promise.resolve(null);
+      return Promise.resolve(undefined);
+    });
+
+    const store1 = getOrCreateProjectStore("p1");
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    fireEvent.click(screen.getByTestId("create-temp-file-btn"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("workspace_create_temp_file");
+      expect(screen.getByText("未命名 1")).toBeInTheDocument();
+      expect(screen.getByText("临时文件")).toBeInTheDocument();
+      expect(useWorkspaceStore.getState().workspace.active).toEqual({
+        file: "temp-abc123",
+      });
+    });
+  });
+
+  it("toggles Cursor-style sidebar visibility and triggers Show History for selected file or folder from TitleBar", () => {
+    const store1 = getOrCreateProjectStore("p1");
+    useWorkspaceStore.setState({ leftPanel: "sidebar" });
+    render(<TitleBar activeProjectStore={store1} />);
+
+    // Cursor-style sidebar toggle
+    const sidebarToggle = screen.getByTestId("toggle-sidebar-btn");
+    expect(sidebarToggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(sidebarToggle);
+    expect(useWorkspaceStore.getState().leftPanel).toBeNull();
+    expect(sidebarToggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(sidebarToggle);
+    expect(useWorkspaceStore.getState().leftPanel).toBe("sidebar");
+
+    // Show History for selected folder
+    store1.getState().setSelectedTreeNode({ relPath: "src/windows", isDir: true });
+    const historyBtn = screen.getByTestId("topbar-show-history-btn");
+    fireEvent.click(historyBtn);
+    expect(store1.getState().bottomPanel).toBe("history");
+    expect(store1.getState().historyTarget).toEqual({
+      relPath: "src/windows",
+      isDir: true,
+    });
+
+    // Show History for selected single file
+    store1.getState().setSelectedTreeNode({ relPath: "src/main.tsx", isDir: false });
+    fireEvent.click(historyBtn);
+    expect(store1.getState().historyTarget).toEqual({
+      relPath: "src/main.tsx",
+      isDir: false,
+    });
+  });
+});

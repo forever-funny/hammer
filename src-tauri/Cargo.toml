@@ -1,0 +1,58 @@
+[package]
+name = "hammer"
+version = "0.1.0"
+description = "Hammer - IDEA-style Git client and lightweight file viewer/editor"
+authors = ["Hammer Contributors"]
+edition = "2021"
+
+[lib]
+name = "hammer_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+anyhow = "1"
+imara-diff = "0.1"
+notify = "8"
+notify-debouncer-full = "0.5"
+ignore = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+encoding_rs = "0.8"
+chardetng = "0.1"
+taplo = { version = "0.13", default-features = false }
+trash = "5"
+parking_lot = "0.12"
+dashmap = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dunce = "1"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

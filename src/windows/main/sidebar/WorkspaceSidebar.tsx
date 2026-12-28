@@ -1,0 +1,965 @@
+import React, { useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  FilePenLine,
+  FileText,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  Plus,
+} from "lucide-react";
+import { api } from "@/ipc/client";
+import {
+  isFileRef,
+  isProjectRef,
+  type EntryRef,
+  type LooseFileEntry,
+  type ProjectEntry,
+} from "@/ipc/types";
+import { useAppConfigStore } from "@/stores/appConfigStore";
+import { useDirtyRegistry } from "@/stores/dirtyRegistry";
+import { useLooseFileStore } from "@/stores/looseFileStore";
+import { getProjectStore, type ProjectStoreApi } from "@/stores/projectStoreFactory";
+import { useGitAvailable, useWorkspaceStore } from "@/stores/workspaceStore";
+import { ContextMenu, type ContextMenuItem } from "@/components/ContextMenu";
+import { PromptDialog } from "@/components/PromptDialog";
+import { ProjectTree } from "@/windows/project/project-view/ProjectTree";
+
+function parentDirName(fullPath: string): string {
+  const norm = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const lastSlash = norm.lastIndexOf("/");
+  if (lastSlash <= 0) return "";
+  const parent = norm.slice(0, lastSlash);
+  const pSlash = parent.lastIndexOf("/");
+  return pSlash >= 0 ? parent.slice(pSlash + 1) : parent;
+}
+
+function parentDirPath(fullPath: string): string {
+  const norm = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const lastSlash = norm.lastIndexOf("/");
+  if (lastSlash <= 0) return "";
+  return fullPath.slice(0, lastSlash);
+}
+
+interface DragState {
+  group: "projects" | "files";
+  draggingId: string;
+  overIndex: number;
+}
+
+interface Props {
+  activeProjectStore: ProjectStoreApi | null;
+}
+
+export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
+  const { t } = useTranslation();
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const expandedProjectId = useWorkspaceStore((s) => s.expandedProjectId);
+  const toggleProjectsCollapsed = useWorkspaceStore((s) => s.toggleProjectsCollapsed);
+  const toggleFilesCollapsed = useWorkspaceStore((s) => s.toggleFilesCollapsed);
+  const toggleExpandedProject = useWorkspaceStore((s) => s.toggleExpandedProject);
+  const activateEntry = useWorkspaceStore((s) => s.activateEntry);
+  const pickFolder = useWorkspaceStore((s) => s.pickFolder);
+  const pickFiles = useWorkspaceStore((s) => s.pickFiles);
+  const createTempFile = useWorkspaceStore((s) => s.createTempFile);
+  const renameTempFile = useWorkspaceStore((s) => s.renameTempFile);
+  const openPaths = useWorkspaceStore((s) => s.openPaths);
+  const removeEntry = useWorkspaceStore((s) => s.removeEntry);
+  const reorderEntries = useWorkspaceStore((s) => s.reorderEntries);
+  const relocateEntry = useWorkspaceStore((s) => s.relocateEntry);
+  const openRepoRoot = useWorkspaceStore((s) => s.openRepoRoot);
+  const openGitInitModal = useWorkspaceStore((s) => s.openGitInitModal);
+  const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
+  const setCloneDialogOpen = useWorkspaceStore((s) => s.setCloneDialogOpen);
+
+  const gitEnv = useAppConfigStore((s) => s.gitEnv);
+  const flashStatus = useAppConfigStore((s) => s.flashStatus);
+  const showMissingGitNotification = useAppConfigStore(
+    (s) => s.showMissingGitNotification,
+  );
+  const dirtyProjects = useDirtyRegistry((s) => s.dirtyProjects);
+  const dirtyFiles = useDirtyRegistry((s) => s.dirtyFiles);
+  const gitAvailable = useGitAvailable();
+
+  const [focusedEntry, setFocusedEntry] = useState<EntryRef | null>(null);
+  const [renameTempTarget, setRenameTempTarget] = useState<LooseFileEntry | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    target: { kind: "project"; entry: ProjectEntry } | { kind: "file"; entry: LooseFileEntry };
+  } | null>(null);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+
+  const projectRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const fileRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragJustFinishedRef = useRef(false);
+
+  // Detect duplicate project names for parent-directory disambiguation (F-PRJ-14)
+  const duplicateProjectNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of workspace.projects) {
+      const key = p.name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [k, c] of counts.entries()) {
+      if (c > 1) dups.add(k);
+    }
+    return dups;
+  }, [workspace.projects]);
+
+  const orderedEntries: EntryRef[] = useMemo(
+    () => [
+      ...workspace.projects.map((p): EntryRef => ({ project: p.id })),
+      ...workspace.files.map((f): EntryRef => ({ file: f.id })),
+    ],
+    [workspace.projects, workspace.files],
+  );
+
+  // Pointer-based drag-to-reorder within a group (avoids WebView2 HTML5 drag conflict!)
+  const startPointerDrag = (
+    e: React.PointerEvent,
+    group: "projects" | "files",
+    id: string,
+  ) => {
+    if (e.button !== 0) return;
+    const startY = e.clientY;
+    const listIds =
+      group === "projects"
+        ? workspace.projects.map((p) => p.id)
+        : workspace.files.map((f) => f.id);
+    if (listIds.length <= 1) return;
+
+    const origIdx = listIds.indexOf(id);
+    let dragging = false;
+    let currentOver = origIdx;
+
+    const computeOverIndex = (clientY: number): number => {
+      const refMap = group === "projects" ? projectRowRefs.current : fileRowRefs.current;
+      for (let i = 0; i < listIds.length; i++) {
+        const el = refMap.get(listIds[i]);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (clientY < rect.top + rect.height / 2) {
+          return i;
+        }
+      }
+      return listIds.length;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging && Math.abs(ev.clientY - startY) < 5) return;
+      dragging = true;
+      currentOver = computeOverIndex(ev.clientY);
+      setDragState({ group, draggingId: id, overIndex: currentOver });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (dragging) {
+        dragJustFinishedRef.current = true;
+        setTimeout(() => {
+          dragJustFinishedRef.current = false;
+        }, 60);
+        setDragState(null);
+        const filtered = listIds.filter((x) => x !== id);
+        let insertAt = currentOver;
+        if (origIdx < insertAt) insertAt -= 1;
+        insertAt = Math.max(0, Math.min(filtered.length, insertAt));
+        filtered.splice(insertAt, 0, id);
+        if (filtered.some((val, idx) => val !== listIds[idx])) {
+          void reorderEntries(group, filtered);
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const buildProjectMenu = (p: ProjectEntry): ContextMenuItem[] => {
+    const loadedStore = getProjectStore(p.id);
+    const info = loadedStore?.getState().projectInfo;
+    const gitInstalled = Boolean(gitEnv?.available);
+    const isGitProject = gitInstalled && p.kind === "git";
+    const isSubdirRepo = Boolean(isGitProject && info?.viewPrefix);
+
+    const items: ContextMenuItem[] = [];
+
+    if (p.missing) {
+      items.push(
+        {
+          id: "relocate",
+          label: t("workspace.relocate"),
+          onClick: () => void relocateEntry({ project: p.id }),
+        },
+        {
+          id: "remove",
+          label: t("workspace.removeFromList"),
+          danger: true,
+          onClick: () => void removeEntry({ project: p.id }),
+        },
+      );
+      return items;
+    }
+
+    items.push(
+      {
+        id: "reveal",
+        label: t("projectTree.revealInExplorer"),
+        onClick: () => void api.fsReveal({ project: p.id }, ""),
+      },
+      {
+        id: "terminal",
+        label: t("projectTree.openInTerminal"),
+        onClick: () => void api.fsOpenTerminal(p.id, ""),
+      },
+      {
+        id: "copy-path",
+        label: t("projectTree.copyPath"),
+        onClick: async () => {
+          await writeText(p.path);
+          flashStatus(t("projectTree.copied"));
+        },
+      },
+    );
+
+    if (loadedStore) {
+      items.push({
+        id: "refresh-project",
+        label: t("common.refresh"),
+        onClick: () => {
+          loadedStore.getState().bumpTreeRefresh();
+          if (isGitProject) {
+            void loadedStore.getState().refreshStatus();
+          }
+        },
+      });
+      if (isGitProject) {
+        items.push({
+          id: "project-git-history",
+          label: t("history.title"),
+          onClick: () => {
+            void activateEntry({ project: p.id }, { forceExpand: true }).then(() => {
+              loadedStore.getState().openFileHistory(info?.viewPrefix ?? "", true);
+            });
+          },
+        });
+      }
+    }
+
+    if (!isGitProject) {
+      items.push(
+        { id: "sep-git", separator: true },
+        {
+          id: "init-git",
+          label: gitInstalled
+            ? t("gitInit.menuItem")
+            : `${t("gitInit.menuItem")}（${t("gitInit.needGitTooltip")}）`,
+          onClick: () => {
+            if (!gitInstalled) {
+              showMissingGitNotification(() => setSettingsOpen(true));
+              return;
+            }
+            openGitInitModal(p.id);
+          },
+        },
+      );
+    }
+
+    if (isSubdirRepo) {
+      items.push(
+        { id: "sep-subdir", separator: true },
+        {
+          id: "open-repo-root",
+          label: t("workspace.openRepoRoot"),
+          onClick: () => void openRepoRoot(p.id),
+        },
+      );
+    }
+
+    items.push(
+      { id: "sep-rm", separator: true },
+      {
+        id: "remove",
+        label: t("workspace.removeFromList"),
+        danger: true,
+        onClick: () => void removeEntry({ project: p.id }),
+      },
+    );
+
+    return items;
+  };
+
+  const buildFileMenu = (f: LooseFileEntry): ContextMenuItem[] => {
+    if (f.temporary) {
+      return [
+        {
+          id: "save-as",
+          label: t("workspace.saveAs"),
+          shortcut: "Ctrl+S",
+          onClick: async () => {
+            await activateEntry({ file: f.id });
+            await useLooseFileStore.getState().saveTempFileAs(f.id);
+          },
+        },
+        {
+          id: "rename-temp",
+          label: t("common.rename"),
+          onClick: () => setRenameTempTarget(f),
+        },
+        { id: "sep-temp", separator: true },
+        {
+          id: "remove",
+          label: t("workspace.closeTempFile"),
+          danger: true,
+          onClick: () => void removeEntry({ file: f.id }),
+        },
+      ];
+    }
+    if (f.missing) {
+      return [
+        {
+          id: "relocate",
+          label: t("workspace.relocate"),
+          onClick: () => void relocateEntry({ file: f.id }),
+        },
+        {
+          id: "remove",
+          label: t("workspace.removeFromList"),
+          danger: true,
+          onClick: () => void removeEntry({ file: f.id }),
+        },
+      ];
+    }
+    const parent = parentDirPath(f.path);
+    return [
+      {
+        id: "reveal",
+        label: t("projectTree.revealInExplorer"),
+        onClick: () => void api.fsReveal({ file: f.id }, ""),
+      },
+      {
+        id: "copy-path",
+        label: t("projectTree.copyPath"),
+        onClick: async () => {
+          await writeText(f.path);
+          flashStatus(t("projectTree.copied"));
+        },
+      },
+      {
+        id: "open-default",
+        label: t("workspace.openWithDefault"),
+        onClick: () => void api.fsOpenDefault({ file: f.id }, ""),
+      },
+      { id: "sep1", separator: true },
+      {
+        id: "add-parent-project",
+        label: t("workspace.addParentAsProject"),
+        disabled: !parent,
+        onClick: () => {
+          if (parent) void openPaths([parent]);
+        },
+      },
+      { id: "sep2", separator: true },
+      {
+        id: "remove",
+        label: t("workspace.removeFromList"),
+        danger: true,
+        onClick: () => void removeEntry({ file: f.id }),
+      },
+    ];
+  };
+
+  const handleSidebarKeyDown = (e: React.KeyboardEvent) => {
+    // Let focused child ProjectTree handle its own keys
+    if (e.target !== e.currentTarget) return;
+    if (orderedEntries.length === 0) return;
+
+    const cur = focusedEntry ?? workspace.active;
+    const curIdx = orderedEntries.findIndex((item) => {
+      if (!cur) return false;
+      if ("project" in item && "project" in cur) return item.project === cur.project;
+      if ("file" in item && "file" in cur) return item.file === cur.file;
+      return false;
+    });
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = orderedEntries[(curIdx + 1 + orderedEntries.length) % orderedEntries.length];
+      setFocusedEntry(next);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = orderedEntries[(curIdx - 1 + orderedEntries.length) % orderedEntries.length];
+      setFocusedEntry(next);
+    } else if (e.key === "Enter" && cur) {
+      e.preventDefault();
+      void activateEntry(cur, { forceExpand: true });
+    } else if (e.key === "Delete" && cur) {
+      e.preventDefault();
+      const ok = window.confirm("确定要从侧栏移除该条目吗？（不会删除磁盘文件）");
+      if (ok) void removeEntry(cur);
+    }
+  };
+
+  const activeProjectId = isProjectRef(workspace.active) ? workspace.active.project : null;
+  const activeFileId = isFileRef(workspace.active) ? workspace.active.file : null;
+  const gitInstalled = Boolean(gitEnv?.available);
+
+  return (
+    <div
+      tabIndex={0}
+      onKeyDown={handleSidebarKeyDown}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        background: "transparent",
+        outline: "none",
+        overflow: "hidden",
+      }}
+    >
+      {/* Projects Group */}
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          flex: workspace.projectsCollapsed ? "0 0 auto" : "1 1 0%",
+          minHeight: 0,
+        }}
+      >
+        <div
+          style={{
+            height: 32,
+            padding: "0 8px 0 10px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            background: "var(--bg-panel-header)",
+            borderBottom: "1px solid var(--border-subtle)",
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            className="hm-btn hm-btn-ghost"
+            style={{
+              height: 22,
+              padding: "0 4px",
+              fontSize: 11.5,
+              fontWeight: 600,
+              color: "var(--text-secondary)",
+            }}
+            onClick={toggleProjectsCollapsed}
+          >
+            {workspace.projectsCollapsed ? (
+              <ChevronRight size={13} />
+            ) : (
+              <ChevronDown size={13} />
+            )}
+            <span>{t("workspace.projectsGroup")}</span>
+            <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>
+              {workspace.projects.length}
+            </span>
+          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+            {gitInstalled && (
+              <button
+                type="button"
+                className="hm-icon-btn"
+                style={{ width: 22, height: 22 }}
+                title={t("remoteExtra.cloneBtn")}
+                onClick={() => setCloneDialogOpen(true)}
+              >
+                <GitBranch size={12} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="hm-icon-btn"
+              style={{ width: 22, height: 22 }}
+              title={t("workspace.addProject")}
+              onClick={() => void pickFolder()}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        </div>
+
+        {!workspace.projectsCollapsed && (
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+              overflow: "auto",
+            }}
+          >
+            {workspace.projects.length === 0 ? (
+              <div
+                style={{
+                  padding: "14px 12px",
+                  fontSize: 11.5,
+                  color: "var(--text-muted)",
+                }}
+              >
+                {t("workspace.noProjects")}
+              </div>
+            ) : (
+              workspace.projects.map((p, idx) => {
+                const isActive = activeProjectId === p.id;
+                const isExpanded = isActive && expandedProjectId === p.id && !p.missing;
+                const isFocused =
+                  isProjectRef(focusedEntry) && focusedEntry.project === p.id;
+                const isDirty = dirtyProjects.has(p.id);
+                const showGitMeta = gitInstalled && p.kind === "git" && !p.missing;
+                const showParentDup = duplicateProjectNames.has(p.name.toLowerCase());
+                const parentHint = showParentDup ? parentDirName(p.path) : "";
+                const showDropBefore =
+                  dragState?.group === "projects" && dragState.overIndex === idx;
+                const showDropAfter =
+                  dragState?.group === "projects" &&
+                  idx === workspace.projects.length - 1 &&
+                  dragState.overIndex === workspace.projects.length;
+
+                return (
+                  <React.Fragment key={p.id}>
+                    {showDropBefore && (
+                      <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
+                    )}
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        flex: isExpanded ? "1 1 auto" : "0 0 auto",
+                        minHeight: isExpanded ? 160 : undefined,
+                      }}
+                    >
+                      <div
+                        ref={(el) => {
+                          if (el) projectRowRefs.current.set(p.id, el);
+                          else projectRowRefs.current.delete(p.id);
+                        }}
+                        data-testid={`sidebar-project-${p.id}`}
+                        onPointerDown={(e) => startPointerDrag(e, "projects", p.id)}
+                        onClick={() => {
+                          if (dragJustFinishedRef.current) return;
+                          setFocusedEntry({ project: p.id });
+                          if (isActive && !p.missing) {
+                            toggleExpandedProject(p.id);
+                          } else {
+                            void activateEntry({ project: p.id }, { forceExpand: true });
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setFocusedEntry({ project: p.id });
+                          setCtxMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            target: { kind: "project", entry: p },
+                          });
+                        }}
+                        title={p.missing ? `${p.path}（${t("workspace.pathMissing")}）` : p.path}
+                        style={{
+                          height: 32,
+                          margin: "2px 6px",
+                          padding: "0 8px 0 6px",
+                          borderRadius: "var(--radius-control)",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                          cursor: "pointer",
+                          flexShrink: 0,
+                          position: isExpanded ? "sticky" : "relative",
+                          top: isExpanded ? 2 : undefined,
+                          zIndex: isExpanded ? 2 : undefined,
+                          background: isActive
+                            ? "var(--bg-selection)"
+                            : isFocused
+                              ? "var(--bg-hover)"
+                              : "transparent",
+                          border: isActive
+                            ? "1px solid var(--info-border)"
+                            : "1px solid transparent",
+                          opacity:
+                            dragState?.draggingId === p.id
+                              ? 0.45
+                              : p.missing
+                                ? 0.55
+                                : 1,
+                          transition: "background 0.14s ease, border-color 0.14s ease",
+                        }}
+                        onMouseEnter={(e) => {
+                          if (!isActive) e.currentTarget.style.background = "var(--bg-hover)";
+                        }}
+                        onMouseLeave={(e) => {
+                          if (!isActive) {
+                            e.currentTarget.style.background = isFocused
+                              ? "var(--bg-hover)"
+                              : "transparent";
+                          }
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 14,
+                            display: "inline-flex",
+                            justifyContent: "center",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {p.missing ? null : isExpanded ? (
+                            <ChevronDown size={13} color="var(--text-secondary)" />
+                          ) : (
+                            <ChevronRight size={13} color="var(--text-secondary)" />
+                          )}
+                        </span>
+
+                        {p.missing ? (
+                          <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
+                        ) : showGitMeta ? (
+                          <GitBranch size={13} color="var(--git-modified)" style={{ flexShrink: 0 }} />
+                        ) : (
+                          <Folder size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                        )}
+
+                        <span
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: isActive ? 600 : 500,
+                            color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {p.name}
+                        </span>
+
+                        {parentHint && (
+                          <span
+                            style={{
+                              fontSize: 11,
+                              color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              flexShrink: 1,
+                            }}
+                          >
+                            {parentHint}
+                          </span>
+                        )}
+
+                        <span style={{ flex: 1 }} />
+
+                        {p.missing && (
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              color: "var(--warning)",
+                              flexShrink: 0,
+                            }}
+                          >
+                            {t("workspace.pathMissing")}
+                          </span>
+                        )}
+
+                        {isDirty && (
+                          <span
+                            title="包含未保存的文件"
+                            style={{
+                              color: "var(--accent)",
+                              fontSize: 12,
+                              lineHeight: 1,
+                              flexShrink: 0,
+                            }}
+                          >
+                            ●
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Accordion Embedded Project Tree (only for the single expanded active project) */}
+                      {isExpanded && activeProjectStore && (
+                        <ProjectTree
+                          store={activeProjectStore}
+                          gitAvailable={gitAvailable}
+                        />
+                      )}
+                    </div>
+                    {showDropAfter && (
+                      <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
+                    )}
+                  </React.Fragment>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Loose Files Group */}
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          borderTop: "1px solid var(--border-subtle)",
+          maxHeight: workspace.projectsCollapsed ? "100%" : "40%",
+          flex: workspace.projectsCollapsed && !workspace.filesCollapsed ? "1 1 0%" : "0 1 auto",
+          minHeight: 28,
+        }}
+      >
+        <div
+          style={{
+            height: 32,
+            padding: "0 8px 0 10px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            background: "var(--bg-panel-header)",
+            borderBottom: workspace.filesCollapsed ? "none" : "1px solid var(--border-subtle)",
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            className="hm-btn hm-btn-ghost"
+            style={{
+              height: 22,
+              padding: "0 4px",
+              fontSize: 11.5,
+              fontWeight: 600,
+              color: "var(--text-secondary)",
+            }}
+            onClick={toggleFilesCollapsed}
+          >
+            {workspace.filesCollapsed ? (
+              <ChevronRight size={13} />
+            ) : (
+              <ChevronDown size={13} />
+            )}
+            <span>{t("workspace.filesGroup")}</span>
+            <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>
+              {workspace.files.length}
+            </span>
+          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+            <button
+              type="button"
+              data-testid="open-loose-file-btn"
+              className="hm-icon-btn"
+              style={{ width: 22, height: 22 }}
+              title={t("workspace.addFile")}
+              onClick={() => void pickFiles()}
+            >
+              <FolderOpen size={12} />
+            </button>
+            <button
+              type="button"
+              data-testid="create-temp-file-btn"
+              className="hm-icon-btn"
+              style={{ width: 22, height: 22 }}
+              title={t("workspace.newTempFile")}
+              onClick={() => void createTempFile()}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        </div>
+
+        {!workspace.filesCollapsed && (
+          <div style={{ overflow: "auto", flex: 1 }}>
+            {workspace.files.length === 0 ? (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  fontSize: 11.5,
+                  color: "var(--text-muted)",
+                }}
+              >
+                {t("workspace.noFiles")}
+              </div>
+            ) : (
+              workspace.files.map((f, idx) => {
+                const isActive = activeFileId === f.id;
+                const isFocused = isFileRef(focusedEntry) && focusedEntry.file === f.id;
+                const isDirty = dirtyFiles.has(f.id);
+                const dirHint = parentDirPath(f.path);
+                const showDropBefore =
+                  dragState?.group === "files" && dragState.overIndex === idx;
+                const showDropAfter =
+                  dragState?.group === "files" &&
+                  idx === workspace.files.length - 1 &&
+                  dragState.overIndex === workspace.files.length;
+
+                return (
+                  <React.Fragment key={f.id}>
+                    {showDropBefore && (
+                      <div style={{ height: 2, background: "var(--accent)" }} />
+                    )}
+                    <div
+                      ref={(el) => {
+                        if (el) fileRowRefs.current.set(f.id, el);
+                        else fileRowRefs.current.delete(f.id);
+                      }}
+                      data-testid={`sidebar-file-${f.id}`}
+                      onPointerDown={(e) => startPointerDrag(e, "files", f.id)}
+                      onClick={() => {
+                        if (dragJustFinishedRef.current) return;
+                        setFocusedEntry({ file: f.id });
+                        void activateEntry({ file: f.id });
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setFocusedEntry({ file: f.id });
+                        setCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          target: { kind: "file", entry: f },
+                        });
+                      }}
+                      title={
+                        f.temporary
+                          ? `${f.name}（${t("workspace.tempFileLabel")}）`
+                          : f.missing
+                            ? `${f.path}（${t("workspace.pathMissing")}）`
+                            : f.path
+                      }
+                      style={{
+                        height: 30,
+                        margin: "2px 6px",
+                        padding: "0 8px 0 10px",
+                        borderRadius: "var(--radius-control)",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        cursor: "pointer",
+                        background: isActive
+                          ? "var(--bg-selection)"
+                          : isFocused
+                            ? "var(--bg-hover)"
+                            : "transparent",
+                        border: isActive
+                          ? "1px solid var(--info-border)"
+                          : "1px solid transparent",
+                        opacity:
+                          dragState?.draggingId === f.id
+                            ? 0.45
+                            : f.missing
+                              ? 0.55
+                              : 1,
+                        transition: "background 0.14s ease, border-color 0.14s ease",
+                      }}
+                      onMouseEnter={(e) => {
+                        if (!isActive) e.currentTarget.style.background = "var(--bg-hover)";
+                      }}
+                      onMouseLeave={(e) => {
+                        if (!isActive) {
+                          e.currentTarget.style.background = isFocused
+                            ? "var(--bg-hover)"
+                            : "transparent";
+                        }
+                      }}
+                    >
+                      {f.missing ? (
+                        <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
+                      ) : f.temporary ? (
+                        <FilePenLine size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <FileText size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                      )}
+
+                      <span
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: isActive ? 600 : 400,
+                          color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                          maxWidth: "55%",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {f.name}
+                      </span>
+
+                      <span
+                        style={{
+                          fontSize: 11,
+                          color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          flex: 1,
+                        }}
+                      >
+                        {f.temporary
+                          ? t("workspace.tempFileLabel")
+                          : f.missing
+                            ? t("workspace.pathMissing")
+                            : dirHint}
+                      </span>
+
+                      {isDirty && (
+                        <span
+                          title="未保存的修改"
+                          style={{
+                            color: "var(--accent)",
+                            fontSize: 12,
+                            lineHeight: 1,
+                            flexShrink: 0,
+                          }}
+                        >
+                          ●
+                        </span>
+                      )}
+                    </div>
+                    {showDropAfter && (
+                      <div style={{ height: 2, background: "var(--accent)" }} />
+                    )}
+                  </React.Fragment>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={
+            ctxMenu.target.kind === "project"
+              ? buildProjectMenu(ctxMenu.target.entry)
+              : buildFileMenu(ctxMenu.target.entry)
+          }
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
+
+      {renameTempTarget && (
+        <PromptDialog
+          title={t("workspace.renameTempFile")}
+          label={t("workspace.renameTempFilePrompt")}
+          initialValue={renameTempTarget.name}
+          onConfirm={(val) => {
+            const target = renameTempTarget;
+            setRenameTempTarget(null);
+            void renameTempFile(target.id, val);
+          }}
+          onCancel={() => setRenameTempTarget(null)}
+        />
+      )}
+    </div>
+  );
+};
