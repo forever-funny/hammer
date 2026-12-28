@@ -10,9 +10,10 @@ pub struct AppSettings {
     pub language: String,
     pub font_family: String,
     pub font_size: u32,
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: u32,
     pub tab_size: u32,
     pub word_wrap: bool,
-    pub auto_save: bool,
     pub git_path: Option<String>,
     pub update_method: String,
     pub show_unformatted_banner: bool,
@@ -24,6 +25,10 @@ pub struct AppSettings {
     pub show_subdir_repo_banner: bool,
     #[serde(default)]
     pub auto_fetch_minutes: u32,
+}
+
+fn default_ui_font_size() -> u32 {
+    13
 }
 
 fn default_max_loaded_projects() -> usize {
@@ -43,9 +48,9 @@ impl Default for AppSettings {
             font_family: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace"
                 .to_string(),
             font_size: 15,
+            ui_font_size: default_ui_font_size(),
             tab_size: 2,
             word_wrap: false,
-            auto_save: false,
             git_path: None,
             update_method: "merge".to_string(),
             show_unformatted_banner: true,
@@ -71,6 +76,7 @@ pub fn load_settings(data_dir: &Path) -> AppSettings {
         if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&content) {
             if settings.version == 3 {
                 settings.max_loaded_projects = settings.max_loaded_projects.clamp(1, 20);
+                settings.ui_font_size = settings.ui_font_size.clamp(11, 18);
                 return settings;
             }
         }
@@ -113,4 +119,48 @@ pub fn push_commit_message(data_dir: &Path, message: &str) -> AppResult<Vec<Stri
         serde_json::to_string_pretty(&list)?,
     )?;
     Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn default_ui_font_size_is_13() {
+        let s = AppSettings::default();
+        assert_eq!(s.ui_font_size, 13);
+    }
+
+    #[test]
+    fn load_settings_defaults_missing_ui_font_size_and_clamps() {
+        let dir = TempDir::new().unwrap();
+        let legacy_json = r#"{
+            "version": 3,
+            "theme": "light",
+            "language": "zh-CN",
+            "fontFamily": "Consolas, monospace",
+            "fontSize": 15,
+            "tabSize": 2,
+            "wordWrap": false,
+            "autoSave": false,
+            "gitPath": null,
+            "updateMethod": "merge",
+            "showUnformattedBanner": true,
+            "maxLoadedProjects": 4
+        }"#;
+        std::fs::write(settings_path(dir.path()), legacy_json).unwrap();
+        let loaded = load_settings(dir.path());
+        assert_eq!(loaded.ui_font_size, 13);
+
+        let too_large =
+            legacy_json.replace(r#""fontSize": 15,"#, r#""fontSize": 15, "uiFontSize": 99,"#);
+        std::fs::write(settings_path(dir.path()), too_large).unwrap();
+        assert_eq!(load_settings(dir.path()).ui_font_size, 18);
+
+        let too_small =
+            legacy_json.replace(r#""fontSize": 15,"#, r#""fontSize": 15, "uiFontSize": 4,"#);
+        std::fs::write(settings_path(dir.path()), too_small).unwrap();
+        assert_eq!(load_settings(dir.path()).ui_font_size, 11);
+    }
 }

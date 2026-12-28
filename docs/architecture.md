@@ -1,5 +1,7 @@
 # Hammer Architecture Design
 
+**English** | [简体中文](architecture.zh-CN.md)
+
 This document describes the **current implemented architecture** of Hammer. It serves as the authoritative technical reference for contributors and maintainers.
 
 ---
@@ -79,7 +81,8 @@ hammer/
 │  ├─ ci.yml                   # Windows CI: typecheck, lint, vitest, vite build, rustfmt, clippy, cargo test
 │  └─ release.yml              # Signed Windows NSIS release pipeline (tauri-action)
 ├─ docs/
-│  └─ architecture.md          # This document
+│  ├─ architecture.md          # This document
+│  └─ architecture.zh-CN.md    # Chinese version of this document
 ├─ AGENTS.md                   # Contributor & AI-agent guardrails
 ├─ src/
 │  ├─ main.tsx                 # SPA entrypoint (?view=main | ?view=diff routing)
@@ -190,8 +193,8 @@ Probes with `git --version` (2s timeout, `CREATE_NO_WINDOW`). Marks `tooOld = tr
 - Spawns via `tokio::process::Command` with argument arrays (never shell concatenation).
 - Enforces `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows.
 - Always passes `-c core.quotepath=false -c color.ui=never --no-pager` and `GIT_TERMINAL_PROMPT=0`.
-- Supports `read_only` (`GIT_OPTIONAL_LOCKS=0`), `force_c_locale` (`LC_ALL=C`), `stdin` piping, timeouts (default 120s, with `kill_on_drop(true)` so timed-out child processes never linger), and optional console event emission (stdout/stderr truncated to 4,000 chars each).
-- Long-running remote operations (`fetch`, `push`, `update`, `pull`, `clone`) use `run_git_streaming`, reading stderr split on both `\r` and `\n` to emit `git://progress` events and supporting cancellation via `oneshot` kill signals (`clone` tasks tracked globally in `AppState.clone_tasks` and cancelled via `git_clone_cancel` or on shutdown).
+- Supports `read_only` (`GIT_OPTIONAL_LOCKS=0`), `force_c_locale` (`LC_ALL=C`), `stdin` piping, timeouts (default 120s, with `kill_on_drop(true)` and Windows Job Object process-tree cleanup via `platform::ProcessTreeGuard` so wrapper + worker processes like `cmd\git.exe` / `mingw64\bin\git.exe` never linger), and optional console event emission (stdout/stderr truncated to 4,000 chars each).
+- Long-running operations (`fetch`, `push`, `update`, `pull`, `clone`, and `checkout` via `git_checkout_start`) use `run_git_streaming` / `run_git_streaming_with_opts`, reading stderr split on both `\r` and `\n` to emit throttled `git://progress` events and supporting cancellation via `oneshot` kill signals (terminating the full process tree on Windows; `clone` tasks tracked globally in `AppState.clone_tasks` and cancelled via `git_clone_cancel` or on shutdown).
 
 For interactive rebase, reword, drop, and fixup/squash, Hammer passes itself as `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR`. In `main.rs`, `maybe_run_git_editor_mode()` intercepts three headless modes before initializing Tauri or single-instance:
 - `--git-editor-noop <target>`
@@ -204,7 +207,7 @@ For interactive rebase, reword, drop, and fixup/squash, Hammer passes itself as 
 | `status.rs` | Parses `git status --porcelain=v2 -z --branch --untracked-files=all --ignored=no`, detects active op state (`MERGE_HEAD`, `rebase-merge`/`rebase-apply`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`), computes directory statuses, serializes refreshes via `status_refresh_lock`, and updates sidebar cache. |
 | `commit.rs` | Non-staging checkbox commits via an isolated temporary `GIT_INDEX_FILE` initialized from `HEAD`, supporting Amend (including unchecking previous commit files) and `--pathspec-from-file` NUL lists. After committing, runs `git reset -q HEAD --pathspec-file-nul ...` **only** for committed paths so unchecked/externally staged files stay untouched. Also handles rollback (Recycle Bin for untracked), `git add`, and `.gitignore` appending. |
 | `partial.rs` | Hunk- and line-level partial commits: reconstructs exact file content from HEAD + selected line deletions/additions using `diff::compute_diff`, preserves original encoding/BOM/EOL, writes blob via `git hash-object -w --stdin`, and registers it into the temporary index with `git update-index --cacheinfo`. |
-| `branch.rs` | Lists refs via `for-each-ref`, ahead/behind counts, Smart Checkout (auto stash/pop), `check-ref-format`, create/rename/delete/restore (by SHA), merge, rebase, checkout-and-rebase, ref comparison, tags, and remotes. |
+| `branch.rs` | Lists refs via `for-each-ref`, ahead/behind counts, streaming cancellable `git switch --progress` checkout (`start_checkout` / `git_checkout_start`) with Smart Checkout (auto stash/pop), `check-ref-format`, create/rename/delete/restore (by SHA), merge, rebase, checkout-and-rebase, ref comparison, tags, and remotes. |
 | `remote.rs` | Push preview (outgoing commits & files), streaming `fetch`/`push` (`--force-with-lease`, `-u`, `--tags`, non-FF detection)/`update` (auto stash/pop around merge or rebase)/`pull`/`clone`, and task cancellation. |
 | `log.rs` | Executes `git log --date-order -n 50001 -z` (capped at 50,000 displayed commits with `truncated` flag and `rev-list --max-count=50000 HEAD` for current-branch highlighting), runs the O(N × active_lanes) 8-color branch lane graph algorithm in Rust, caches results in `ProjectContext.log_cache`, and serves paginated windows to the Canvas UI. Also handles cherry-pick, revert, reset, undo commit, edit commit message, drop, and fixup/squash. |
 | `ops.rs` | In-progress operation actions (`continue`/`skip`/`abort`), conflict listing, `:1:`/`:2:`/`:3:` merge versions, conflict acceptance/resolution (`git add`), interactive rebase plan reading & execution. |
@@ -217,7 +220,7 @@ For interactive rebase, reword, drop, and fixup/squash, Hammer passes itself as 
 - **Filesystem (`fs/tree.rs`, `fs/io.rs`, `fs/kind.rs`)**: Lazy directory listing showing hidden and `.gitignore`d files (excluding `.git`), `ignore` crate gitignore chain matching, Recycle Bin deletion via `trash`, optimistic conflict checking on writes (`expected_mtime_ms` tolerance 1500 ms), and file kind detection (`image`, `binary` via NUL probe in first 8 KB excluding UTF-16 BOM, `large` > 20 MB with 256 KB initial chunk, `text`).
 - **Encoding (`fs/encoding.rs`)**: Detection order: `BOM` (UTF-8 / UTF-16LE / UTF-16BE) → valid UTF-8 (full buffer or first 64 KB prefix) → `chardetng` with `"cn"` hint (e.g., GBK). Encodes back in original encoding/BOM/EOL and returns `ENCODING_LOSS` if characters cannot be represented.
 - **Drafts (`fs/drafts.rs`)**: Atomic JSON draft files stored under `<data_dir>/drafts/projects/<pid>/<sha256-16>.json` and `<data_dir>/drafts/files/<sha256-16>.json` (plaintext, cleaned up on save or when removing the owning entry/project). Temp `.tmp.*` files are always removed if fallback writes fail.
-- **Watchers (`fs/watch.rs`, `workspace/loose.rs`)**: Uses `notify` + `notify-debouncer-full` (300 ms debounce). Loaded projects watch `root` recursively (plus external `git_dir` and `refs/` for subdir/worktree repos). Filters `.git/objects`, `.git/logs`, `*.lock`, and high-churn build/dependency directories (`node_modules`, `target`, `dist`, `build`, `.next`, `.nuxt`, `__pycache__`, `.venv`, `.turbo`, `.cache`), and throttles watcher-triggered `git status` refreshes to a 500 ms minimum interval. Loose files share a single non-recursive watcher across unique parent directories.
+- **Watchers (`fs/watch.rs`, `workspace/loose.rs`)**: Uses `notify` + `notify-debouncer-full` (300 ms debounce). Loaded projects watch `root` recursively (plus external `git_dir` and `refs/` for subdir/worktree repos). Filters `.git/objects`, `.git/logs`, `*.lock`, and high-churn build/dependency directories (`node_modules`, `target`, `dist`, `build`, `.next`, `.nuxt`, `__pycache__`, `.venv`, `.turbo`, `.cache`), defers watcher-triggered `git status` / `scan_modules` / `fs://changed` refreshes while `ctx.git_lock` is held by a mutating Git command (coalescing and collapsing large bursts > 2,000 paths into `fullRefresh: true`), and throttles steady-state `git status` refreshes to a 500 ms minimum interval. Loose files share a single non-recursive watcher across unique parent directories.
 - **Search (`search/mod.rs`)**: Fuzzy filename search (`WalkBuilder`, capped at 150,000 visited files) and streaming full-text search (`grep-searcher` + `grep-regex`, capped at 150,000 visited files, skipping files > 10 MB, batched every 50 matches, default max 2,000 / hard cap 10,000) scoped to `ctx.root`.
 - **Format (`format/mod.rs`, `format/editorconfig.rs`)**: Rust handles TOML formatting via `taplo` (preserving comments and returning structured syntax error locations) and `.editorconfig` hierarchy resolution up to `access_root` or `root = true`.
 
@@ -304,7 +307,7 @@ sequenceDiagram
 
 | File / Directory | Contents |
 |---|---|
-| `settings.json` | Global `AppSettings` (`version: 3`: theme, font, tab size, word wrap, git path, update method, `maxLoadedProjects`, banner flags, `autoFetchMinutes`). |
+| `settings.json` | Global `AppSettings` (`version: 3`: theme, font, `uiFontSize`, tab size, word wrap, git path, update method, `maxLoadedProjects`, banner flags, `autoFetchMinutes`). |
 | `workspaces.json` | `WorkspaceState` (`version: 1`: ordered projects & loose/temp files, active entry, sidebar width, group collapse flags, cached Git summaries). |
 | `window-state.json` | Main window position, size, and maximized flag (debounced 400 ms on move/resize, flushed on exit). |
 | `projects/<ProjectId>/ui.json` | Per-project tabs, active tab, expanded trees, grouping, panel heights, commit draft, favorite/recent branches, recent files, Markdown modes, language/encoding overrides (deleted when project is removed). |
@@ -322,7 +325,7 @@ sequenceDiagram
 - **Path Containment & Asset Scope**: `assetProtocol.scope` starts empty (`[]`) in `tauri.conf.json`; directories are dynamically granted via `asset_protocol_scope().allow_directory(...)` only for loaded project `access_root` directories and registered loose file parent directories. All project file access validates against `access_root` via `resolve_path_within` + `dunce::canonicalize`. Loose file access is restricted to registered `FileId` entries and their immediate parent directory for relative Markdown assets.
 - **External Launch Guard**: `workspace_open_external` only permits paths registered during routing, strictly matching `OFFICE_EXTERNAL_EXTS` and rejecting `EXECUTABLE_EXTS`.
 - **Content Sanitization**: Markdown HTML and Mermaid SVGs are sanitized with `DOMPurify`; Mermaid runs with `securityLevel: "strict"`.
-- **Credentials & Network**: No secrets stored; HTTPS/SSH auth delegated to GCM / `ssh-agent`. The updater plugin verifies artifacts with the embedded minisign public key and contacts GitHub Releases only on manual user action.
+- **Credentials & Network**: No secrets stored; HTTPS/SSH auth delegated to GCM / `ssh-agent`. The updater plugin verifies artifacts with the embedded minisign public key, checks GitHub Releases silently on startup, and only downloads/installs on explicit user click.
 
 ---
 

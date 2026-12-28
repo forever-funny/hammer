@@ -1,13 +1,19 @@
 use crate::error::{AppError, AppResult};
 use crate::fs::watch::GitRefsChangedEvent;
 use crate::git::commit::parse_name_status_z;
-use crate::git::runner::{run_git, run_git_checked, GitRunOptions};
+use crate::git::remote::GitTaskDoneEvent;
+use crate::git::runner::{
+    run_git, run_git_checked, run_git_streaming_with_opts, GitProgressEvent, GitRunOptions,
+    GitStreamingOptions,
+};
 use crate::git::status::{refresh_status_and_emit, StatusEntry};
 use crate::project::context::ProjectContext;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::{oneshot, watch};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -401,51 +407,24 @@ fn looks_like_merge_conflict(output: &str) -> bool {
         || low.contains("automatic merge failed")
 }
 
-pub async fn checkout_target(
+#[allow(clippy::too_many_arguments)]
+async fn resolve_switch_args(
     app: Option<&AppHandle>,
-    ctx: &Arc<ProjectContext>,
+    pid: Option<&str>,
     git_exe: &str,
+    access_root: &Path,
     target: &str,
     is_remote: bool,
     detach: bool,
-    mode: &str, // "normal" | "smart" | "force"
-) -> AppResult<CheckoutResult> {
-    let git_lock = ctx.git_lock_arc();
-    let _lock = git_lock.lock().await;
-    let access_root = ctx.access_root();
-    let pid = Some(ctx.id.as_str());
-
-    // Build git switch args
+    force: bool,
+    with_progress: bool,
+) -> AppResult<Vec<String>> {
     let local_name_for_remote = if is_remote {
         target.split_once('/').map(|(_, b)| b.to_string())
     } else {
         None
     };
 
-    let build_switch_args = |force: bool| -> Vec<String> {
-        let mut args = vec!["switch".to_string()];
-        if force {
-            args.push("--force".to_string());
-        }
-        if detach {
-            args.push("--detach".to_string());
-            args.push(target.to_string());
-        } else if is_remote {
-            if let Some(ref local) = local_name_for_remote {
-                args.push("-c".to_string());
-                args.push(local.clone());
-                args.push("--track".to_string());
-                args.push(target.to_string());
-            } else {
-                args.push(target.to_string());
-            }
-        } else {
-            args.push(target.to_string());
-        }
-        args
-    };
-
-    // If checking out a remote branch whose local counterpart already exists, switch directly to local
     let mut effective_is_remote = is_remote;
     if is_remote && !detach {
         if let Some(ref local) = local_name_for_remote {
@@ -453,7 +432,7 @@ pub async fn checkout_target(
                 app,
                 pid,
                 git_exe,
-                &access_root,
+                access_root,
                 &[
                     "show-ref",
                     "--verify",
@@ -475,22 +454,377 @@ pub async fn checkout_target(
         }
     }
 
-    let make_args = |force: bool| -> Vec<String> {
-        if effective_is_remote != is_remote {
-            let mut a = vec!["switch".to_string()];
-            if force {
-                a.push("--force".to_string());
-            }
-            a.push(
-                local_name_for_remote
-                    .clone()
-                    .unwrap_or_else(|| target.to_string()),
-            );
-            a
+    let mut args = vec!["switch".to_string()];
+    if with_progress {
+        args.push("--progress".to_string());
+    }
+    if force {
+        args.push("--force".to_string());
+    }
+    if effective_is_remote != is_remote {
+        args.push(
+            local_name_for_remote
+                .clone()
+                .unwrap_or_else(|| target.to_string()),
+        );
+    } else if detach {
+        args.push("--detach".to_string());
+        args.push(target.to_string());
+    } else if is_remote {
+        if let Some(ref local) = local_name_for_remote {
+            args.push("-c".to_string());
+            args.push(local.clone());
+            args.push("--track".to_string());
+            args.push(target.to_string());
         } else {
-            build_switch_args(force)
+            args.push(target.to_string());
         }
-    };
+    } else {
+        args.push(target.to_string());
+    }
+    Ok(args)
+}
+
+fn make_step_cancel_rx(mut cancel_watch: watch::Receiver<bool>) -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        if *cancel_watch.borrow() {
+            let _ = tx.send(());
+            return;
+        }
+        while cancel_watch.changed().await.is_ok() {
+            if *cancel_watch.borrow() {
+                let _ = tx.send(());
+                return;
+            }
+        }
+    });
+    rx
+}
+
+fn emit_checkout_progress(
+    app: &AppHandle,
+    project_id: &str,
+    task_id: &str,
+    line: impl Into<String>,
+) {
+    let text = line.into();
+    let _ = app.emit_to(
+        "main",
+        "git://progress",
+        GitProgressEvent {
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            phase: text.clone(),
+            percent: None,
+            line: text,
+        },
+    );
+}
+
+fn recent_branch_name_for_checkout(target: &str, is_remote: bool, detach: bool) -> Option<String> {
+    if detach {
+        return None;
+    }
+    if is_remote {
+        if let Some((_, local)) = target.split_once('/') {
+            return Some(local.to_string());
+        }
+    }
+    Some(target.to_string())
+}
+
+pub fn start_checkout(
+    app: AppHandle,
+    ctx: Arc<ProjectContext>,
+    git_exe: String,
+    target: String,
+    is_remote: bool,
+    detach: bool,
+    mode: String, // "normal" | "smart" | "force"
+) -> String {
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    ctx.active_tasks.insert(task_id.clone(), cancel_tx);
+
+    let tid = task_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let (cancel_flag_tx, cancel_flag_rx) = watch::channel(false);
+        let cancel_bridge = tokio::spawn(async move {
+            if cancel_rx.await.is_ok() {
+                let _ = cancel_flag_tx.send(true);
+            }
+        });
+
+        let project_id = ctx.id.clone();
+        emit_checkout_progress(&app, &project_id, &tid, format!("正在切换到 {target}…"));
+
+        let git_lock = ctx.git_lock_arc();
+        let lock_guard = git_lock.lock().await;
+        let access_root = ctx.access_root();
+        let pid = Some(ctx.id.as_str());
+
+        let mut done_event = GitTaskDoneEvent::simple(
+            project_id.clone(),
+            tid.clone(),
+            "checkout",
+            false,
+            format!("切换到 {target} 失败"),
+            String::new(),
+            false,
+        );
+        done_event.checkout_target = Some(target.clone());
+        done_event.checkout_is_remote = is_remote;
+        done_event.checkout_detach = detach;
+
+        let mut should_refresh = false;
+
+        if *cancel_flag_rx.borrow() {
+            done_event.summary = "已取消切换分支".to_string();
+        } else {
+            let switch_args_res = resolve_switch_args(
+                Some(&app),
+                pid,
+                &git_exe,
+                &access_root,
+                &target,
+                is_remote,
+                detach,
+                mode == "force",
+                true,
+            )
+            .await;
+
+            match switch_args_res {
+                Err(err) => {
+                    done_event.summary = err.message;
+                    done_event.output = err.detail.unwrap_or_default();
+                }
+                Ok(switch_args) => {
+                    let arg_refs: Vec<&str> = switch_args.iter().map(String::as_str).collect();
+                    let stream_opts = GitStreamingOptions {
+                        force_c_locale: true,
+                        emit_console: true,
+                    };
+
+                    if mode == "smart" {
+                        emit_checkout_progress(&app, &project_id, &tid, "正在储藏本地修改…");
+                        let stash_res = run_git_streaming_with_opts(
+                            &app,
+                            &project_id,
+                            &tid,
+                            &git_exe,
+                            &access_root,
+                            &["stash", "push", "-u", "-m", "hammer-smart-checkout"],
+                            stream_opts.clone(),
+                            make_step_cancel_rx(cancel_flag_rx.clone()),
+                        )
+                        .await;
+
+                        match stash_res {
+                            Err(err) if err.code == "GIT_CANCELLED" => {
+                                done_event.summary = "已取消切换分支".to_string();
+                                should_refresh = true;
+                            }
+                            Err(err) => {
+                                done_event.summary = err.message;
+                                done_event.output = err.detail.unwrap_or_default();
+                            }
+                            Ok(stash_out) => {
+                                let stashed = stash_out.exit_code == 0
+                                    && !stash_out.stdout_str().contains("No local changes to save");
+
+                                emit_checkout_progress(
+                                    &app,
+                                    &project_id,
+                                    &tid,
+                                    format!("正在切换到 {target}…"),
+                                );
+                                let sw_res = run_git_streaming_with_opts(
+                                    &app,
+                                    &project_id,
+                                    &tid,
+                                    &git_exe,
+                                    &access_root,
+                                    &arg_refs,
+                                    stream_opts.clone(),
+                                    make_step_cancel_rx(cancel_flag_rx.clone()),
+                                )
+                                .await;
+
+                                should_refresh = true;
+                                match sw_res {
+                                    Err(err) if err.code == "GIT_CANCELLED" => {
+                                        done_event.summary = "已取消切换分支".to_string();
+                                    }
+                                    Err(err) => {
+                                        if stashed {
+                                            let _ = run_git(
+                                                Some(&app),
+                                                pid,
+                                                &git_exe,
+                                                &access_root,
+                                                &["stash", "pop"],
+                                                GitRunOptions {
+                                                    emit_console: true,
+                                                    timeout_secs: Some(600),
+                                                    ..Default::default()
+                                                },
+                                            )
+                                            .await;
+                                        }
+                                        done_event.summary = err.message;
+                                        done_event.output = err.detail.unwrap_or_default();
+                                    }
+                                    Ok(sw_out) if sw_out.exit_code != 0 => {
+                                        if stashed {
+                                            let _ = run_git(
+                                                Some(&app),
+                                                pid,
+                                                &git_exe,
+                                                &access_root,
+                                                &["stash", "pop"],
+                                                GitRunOptions {
+                                                    emit_console: true,
+                                                    timeout_secs: Some(600),
+                                                    ..Default::default()
+                                                },
+                                            )
+                                            .await;
+                                        }
+                                        done_event.summary = "智能签出失败".to_string();
+                                        done_event.output = sw_out.combined_output();
+                                    }
+                                    Ok(sw_out) => {
+                                        let mut combined = sw_out.combined_output();
+                                        let mut msg = format!("已智能切换到 {target}");
+                                        let mut has_warn = false;
+                                        if stashed {
+                                            emit_checkout_progress(
+                                                &app,
+                                                &project_id,
+                                                &tid,
+                                                "正在恢复储藏的本地修改…",
+                                            );
+                                            let pop_res = run_git_streaming_with_opts(
+                                                &app,
+                                                &project_id,
+                                                &tid,
+                                                &git_exe,
+                                                &access_root,
+                                                &["stash", "pop"],
+                                                stream_opts,
+                                                make_step_cancel_rx(cancel_flag_rx.clone()),
+                                            )
+                                            .await;
+                                            match pop_res {
+                                                Ok(pop_out) if pop_out.exit_code != 0 => {
+                                                    has_warn = true;
+                                                    msg = format!(
+                                                        "已切换到 {target}，但恢复储藏改动时发生冲突，请解决冲突"
+                                                    );
+                                                    combined = format!(
+                                                        "{combined}\n\n[恢复储藏输出]\n{}",
+                                                        pop_out.combined_output()
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    has_warn = true;
+                                                    msg = format!(
+                                                        "已切换到 {target}，但恢复储藏改动未完成：{}",
+                                                        err.message
+                                                    );
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        done_event.ok = true;
+                                        done_event.warning = has_warn;
+                                        done_event.summary = msg;
+                                        done_event.output = combined;
+                                        done_event.checkout_recent_branch =
+                                            recent_branch_name_for_checkout(
+                                                &target, is_remote, detach,
+                                            );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let sw_res = run_git_streaming_with_opts(
+                            &app,
+                            &project_id,
+                            &tid,
+                            &git_exe,
+                            &access_root,
+                            &arg_refs,
+                            stream_opts,
+                            make_step_cancel_rx(cancel_flag_rx.clone()),
+                        )
+                        .await;
+
+                        match sw_res {
+                            Err(err) if err.code == "GIT_CANCELLED" => {
+                                done_event.summary = "已取消切换分支".to_string();
+                                should_refresh = true;
+                            }
+                            Err(err) => {
+                                done_event.summary = err.message;
+                                done_event.output = err.detail.unwrap_or_default();
+                                should_refresh = true;
+                            }
+                            Ok(out) if out.exit_code != 0 => {
+                                let combined = out.combined_output();
+                                if mode == "normal" && looks_like_local_change_conflict(&combined) {
+                                    done_event.conflict_local_changes = true;
+                                    done_event.summary =
+                                        "本地未提交的修改与目标分支冲突".to_string();
+                                    done_event.output = combined;
+                                } else {
+                                    done_event.summary = format!("切换到 {target} 失败");
+                                    done_event.output = combined;
+                                }
+                            }
+                            Ok(out) => {
+                                should_refresh = true;
+                                done_event.ok = true;
+                                done_event.summary = format!("已切换到 {target}");
+                                done_event.output = out.combined_output();
+                                done_event.checkout_recent_branch =
+                                    recent_branch_name_for_checkout(&target, is_remote, detach);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        drop(lock_guard);
+        cancel_bridge.abort();
+        ctx.active_tasks.remove(&tid);
+
+        if should_refresh {
+            emit_after_ref_change(Some(&app), &ctx).await;
+        }
+        let _ = app.emit_to("main", "git://task-done", done_event);
+    });
+
+    task_id
+}
+
+pub async fn checkout_target(
+    app: Option<&AppHandle>,
+    ctx: &Arc<ProjectContext>,
+    git_exe: &str,
+    target: &str,
+    is_remote: bool,
+    detach: bool,
+    mode: &str, // "normal" | "smart" | "force"
+) -> AppResult<CheckoutResult> {
+    let git_lock = ctx.git_lock_arc();
+    let _lock = git_lock.lock().await;
+    let access_root = ctx.access_root();
+    let pid = Some(ctx.id.as_str());
 
     if mode == "smart" {
         let stash_out = run_git(
@@ -502,6 +836,7 @@ pub async fn checkout_target(
             GitRunOptions {
                 emit_console: true,
                 force_c_locale: true,
+                timeout_secs: Some(600),
                 ..Default::default()
             },
         )
@@ -509,7 +844,18 @@ pub async fn checkout_target(
         let stashed = stash_out.exit_code == 0
             && !stash_out.stdout_str().contains("No local changes to save");
 
-        let args = make_args(false);
+        let args = resolve_switch_args(
+            app,
+            pid,
+            git_exe,
+            &access_root,
+            target,
+            is_remote,
+            detach,
+            false,
+            false,
+        )
+        .await?;
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let sw_out = run_git(
             app,
@@ -520,6 +866,7 @@ pub async fn checkout_target(
             GitRunOptions {
                 emit_console: true,
                 force_c_locale: true,
+                timeout_secs: Some(600),
                 ..Default::default()
             },
         )
@@ -535,6 +882,7 @@ pub async fn checkout_target(
                     &["stash", "pop"],
                     GitRunOptions {
                         emit_console: true,
+                        timeout_secs: Some(600),
                         ..Default::default()
                     },
                 )
@@ -555,6 +903,7 @@ pub async fn checkout_target(
                 GitRunOptions {
                     emit_console: true,
                     force_c_locale: true,
+                    timeout_secs: Some(600),
                     ..Default::default()
                 },
             )
@@ -577,7 +926,18 @@ pub async fn checkout_target(
         });
     }
 
-    let args = make_args(mode == "force");
+    let args = resolve_switch_args(
+        app,
+        pid,
+        git_exe,
+        &access_root,
+        target,
+        is_remote,
+        detach,
+        mode == "force",
+        false,
+    )
+    .await?;
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_git(
         app,
@@ -588,6 +948,7 @@ pub async fn checkout_target(
         GitRunOptions {
             emit_console: true,
             force_c_locale: true,
+            timeout_secs: Some(600),
             ..Default::default()
         },
     )

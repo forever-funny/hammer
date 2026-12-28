@@ -62,6 +62,8 @@ pub struct WorkspaceState {
     pub projects_collapsed: bool,
     #[serde(default)]
     pub files_collapsed: bool,
+    #[serde(default)]
+    pub files_first: bool,
 }
 
 fn default_sidebar_width() -> u32 {
@@ -78,6 +80,7 @@ impl Default for WorkspaceState {
             sidebar_width: default_sidebar_width(),
             projects_collapsed: false,
             files_collapsed: false,
+            files_first: false,
         }
     }
 }
@@ -629,6 +632,7 @@ impl WorkspaceRegistry {
         sidebar_width: Option<u32>,
         projects_collapsed: Option<bool>,
         files_collapsed: Option<bool>,
+        files_first: Option<bool>,
     ) -> AppResult<()> {
         {
             let mut guard = self.state.write();
@@ -640,6 +644,9 @@ impl WorkspaceRegistry {
             }
             if let Some(fc) = files_collapsed {
                 guard.files_collapsed = fc;
+            }
+            if let Some(ff) = files_first {
+                guard.files_first = ff;
             }
         }
         self.persist()
@@ -750,5 +757,26 @@ mod tests {
         assert!(!promoted.missing);
         assert_eq!(promoted.name, "saved.json");
         assert_eq!(promoted.path, saved_path.to_string_lossy().to_string());
+    }
+
+    #[test]
+    fn sidebar_files_first_persists_across_reload() {
+        let data = TempDir::new().unwrap();
+        let reg = WorkspaceRegistry::load(data.path().to_path_buf());
+        assert!(!reg.snapshot(&HashSet::new()).files_first);
+
+        reg.set_sidebar_ui(None, None, None, Some(true)).unwrap();
+        assert!(reg.snapshot(&HashSet::new()).files_first);
+
+        let reloaded = WorkspaceRegistry::load(data.path().to_path_buf());
+        assert!(reloaded.snapshot(&HashSet::new()).files_first);
+
+        reloaded
+            .set_sidebar_ui(Some(320), None, None, Some(false))
+            .unwrap();
+        let reloaded2 = WorkspaceRegistry::load(data.path().to_path_buf());
+        let snap = reloaded2.snapshot(&HashSet::new());
+        assert!(!snap.files_first);
+        assert_eq!(snap.sidebar_width, 320);
     }
 }

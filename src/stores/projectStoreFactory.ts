@@ -71,7 +71,7 @@ export interface PartialSelectionState {
 
 export interface ActiveGitTask {
   taskId: string;
-  action: "fetch" | "push" | "update" | "pull";
+  action: "fetch" | "push" | "update" | "pull" | "checkout";
   label: string;
   progress: GitProgressEvent | null;
 }
@@ -212,7 +212,7 @@ export interface ProjectInstanceState {
   toggleTabSvgMode: (tabId: string) => Promise<void>;
   dismissFormatBanner: (tabId: string, permanently?: boolean) => Promise<void>;
   reloadFileWithEncoding: (tabId: string, encoding: string) => Promise<void>;
-  handleExternalFsChanges: (paths: string[]) => Promise<void>;
+  handleExternalFsChanges: (paths: string[], fullRefresh?: boolean) => Promise<void>;
   resolveExternalConflict: (choice: "disk" | "memory") => void;
 
   // Commit panel
@@ -240,6 +240,7 @@ export interface ProjectInstanceState {
   appendConsoleLog: (ev: GitConsoleEvent) => void;
   clearConsoleLogs: () => void;
   setActiveTask: (task: ActiveGitTask | null) => void;
+  completeTask: (taskId: string) => void;
   updateTaskProgress: (ev: GitProgressEvent) => void;
 
   // Helpers
@@ -287,6 +288,7 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
   let lastReportedDirty = false;
   const gitAutoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const completedTaskIds = new Set<string>();
 
   const clearTabTimers = (tabId: string) => {
     const gt = gitAutoSaveTimers.get(tabId);
@@ -299,6 +301,21 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
       clearTimeout(dt);
       draftSaveTimers.delete(tabId);
     }
+  };
+
+  const disposeTimers = () => {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    for (const timer of gitAutoSaveTimers.values()) {
+      clearTimeout(timer);
+    }
+    gitAutoSaveTimers.clear();
+    for (const timer of draftSaveTimers.values()) {
+      clearTimeout(timer);
+    }
+    draftSaveTimers.clear();
   };
 
   const store = createStore<ProjectInstanceState>((set, get) => {
@@ -1182,12 +1199,12 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
         });
       },
 
-      handleExternalFsChanges: async (paths) => {
+      handleExternalFsChanges: async (paths, fullRefresh = false) => {
         get().bumpTreeRefresh();
         const changedSet = new Set(paths.map((p) => p.replace(/\\/g, "/")));
 
         for (const tab of get().tabs) {
-          if (tab.kind === "diff" && changedSet.has(tab.relPath)) {
+          if (tab.kind === "diff" && (fullRefresh || changedSet.has(tab.relPath))) {
             set((s) => ({
               tabs: s.tabs.map((t) =>
                 t.id === tab.id && t.kind === "diff"
@@ -1197,7 +1214,7 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
             }));
             continue;
           }
-          if (tab.kind !== "file" || !changedSet.has(tab.relPath)) continue;
+          if (tab.kind !== "file" || (!fullRefresh && !changedSet.has(tab.relPath))) continue;
 
           try {
             const disk = await api.fsReadFile(
@@ -1504,7 +1521,25 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
       appendConsoleLog: (ev) =>
         set((s) => ({ consoleLogs: [...s.consoleLogs.slice(-299), ev] })),
       clearConsoleLogs: () => set({ consoleLogs: [] }),
-      setActiveTask: (activeTask) => set({ activeTask }),
+      setActiveTask: (activeTask) =>
+        set((s) => {
+          if (activeTask && completedTaskIds.has(activeTask.taskId)) {
+            return s.activeTask?.taskId === activeTask.taskId
+              ? { activeTask: null }
+              : {};
+          }
+          return { activeTask };
+        }),
+      completeTask: (taskId) => {
+        completedTaskIds.add(taskId);
+        if (completedTaskIds.size > 32) {
+          const oldest = completedTaskIds.values().next().value;
+          if (oldest !== undefined) completedTaskIds.delete(oldest);
+        }
+        set((s) =>
+          s.activeTask?.taskId === taskId ? { activeTask: null } : {},
+        );
+      },
       updateTaskProgress: (ev) =>
         set((s) =>
           s.activeTask && s.activeTask.taskId === ev.taskId
@@ -1525,6 +1560,7 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
       persistUi: () => {
         if (persistTimer) clearTimeout(persistTimer);
         persistTimer = setTimeout(() => {
+          persistTimer = null;
           const s = get();
           if (!s.projectInfo) return;
           const markdownModes: Record<string, "source" | "split" | "preview"> = {};
@@ -1565,11 +1601,13 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
     };
   });
 
+  projectStoreCleanups.set(store, disposeTimers);
   return store;
 }
 
 // Per-project store registry (Spec 6.4)
 const projectStores = new Map<string, ProjectStoreApi>();
+const projectStoreCleanups = new WeakMap<ProjectStoreApi, () => void>();
 
 export function getOrCreateProjectStore(projectId: string): ProjectStoreApi {
   let store = projectStores.get(projectId);
@@ -1592,6 +1630,8 @@ export function destroyProjectStore(projectId: string): void {
   const store = projectStores.get(projectId);
   if (store) {
     projectStores.delete(projectId);
+    projectStoreCleanups.get(store)?.();
+    projectStoreCleanups.delete(store);
     disposeProjectModels(projectId);
     useDirtyRegistry.getState().clearProject(projectId);
   }

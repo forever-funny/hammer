@@ -4,7 +4,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, CheckCircle2, FolderOpen, RefreshCw, X } from "lucide-react";
 import { api, parseAppError } from "@/ipc/client";
 import type { AppSettings } from "@/ipc/types";
-import { normalizeTheme } from "@/theme/themeUtils";
+import {
+  DEFAULT_UI_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
+  MIN_UI_FONT_SIZE,
+  normalizeTheme,
+  normalizeUiFontSize,
+} from "@/theme/themeUtils";
 import { useAppConfigStore } from "@/stores/appConfigStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useNotifications } from "@/stores/notifications";
@@ -24,14 +30,21 @@ export const SettingsDialog: React.FC = () => {
 
   useEffect(() => {
     if (open && settings) {
-      setDraft({ ...settings, theme: normalizeTheme(settings.theme) });
+      setDraft({
+        ...settings,
+        theme: normalizeTheme(settings.theme),
+        uiFontSize: normalizeUiFontSize(settings.uiFontSize),
+      });
     }
   }, [open, settings]);
 
   if (!open || !draft) return null;
 
   const handleSave = async () => {
-    await updateSettings(draft);
+    await updateSettings({
+      ...draft,
+      uiFontSize: normalizeUiFontSize(draft.uiFontSize),
+    });
     setOpen(false);
   };
 
@@ -94,16 +107,6 @@ export const SettingsDialog: React.FC = () => {
           <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
             <input
               type="checkbox"
-              checked={draft.autoSave}
-              onChange={(e) => setDraft({ ...draft, autoSave: e.target.checked })}
-              style={{ accentColor: "var(--accent)" }}
-            />
-            <span>{t("settings.autoSave")}</span>
-          </label>
-
-          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-            <input
-              type="checkbox"
               checked={draft.showUnformattedBanner}
               onChange={(e) => setDraft({ ...draft, showUnformattedBanner: e.target.checked })}
               style={{ accentColor: "var(--accent)" }}
@@ -124,11 +127,30 @@ export const SettingsDialog: React.FC = () => {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "1fr 1fr 1.55fr",
+              gridTemplateColumns: "1fr 1fr",
               gap: 12,
               alignItems: "end",
             }}
           >
+            <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
+              <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                {t("settings.uiFontSize")}
+              </label>
+              <input
+                type="number"
+                className="hm-input"
+                style={{ width: "100%" }}
+                min={MIN_UI_FONT_SIZE}
+                max={MAX_UI_FONT_SIZE}
+                value={draft.uiFontSize ?? DEFAULT_UI_FONT_SIZE}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    uiFontSize: Number(e.target.value) || DEFAULT_UI_FONT_SIZE,
+                  })
+                }
+              />
+            </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
               <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>{t("settings.fontSize")}</label>
               <input

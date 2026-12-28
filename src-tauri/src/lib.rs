@@ -235,6 +235,7 @@ pub fn run() {
             commands::git::git_branches,
             commands::git::git_check_branch_name,
             commands::git::git_checkout,
+            commands::git::git_checkout_start,
             commands::git::git_branch_create,
             commands::git::git_branch_rename,
             commands::git::git_branch_delete,

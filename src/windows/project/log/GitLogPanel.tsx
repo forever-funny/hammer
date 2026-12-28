@@ -557,11 +557,21 @@ export const GitLogPanel: React.FC<Props> = ({ store, onStartInteractiveRebase }
         id: "checkout-rev",
         label: t("log.checkoutRevision"),
         onClick: async () => {
+          if (store.getState().activeTask) {
+            useNotifications.getState().push("info", t("remote.taskBusy"));
+            return;
+          }
           try {
-            const res = await api.gitCheckout(projectId, row.sha, { detach: true, mode: "normal" });
-            useNotifications
-              .getState()
-              .push(res.ok ? "success" : "warning", res.message, res.output || undefined);
+            const taskId = await api.gitCheckoutStart(projectId, row.sha, {
+              detach: true,
+              mode: "normal",
+            });
+            store.getState().setActiveTask({
+              taskId,
+              action: "checkout",
+              label: t("remote.taskCheckout", { target: row.shortSha }),
+              progress: null,
+            });
           } catch (err) {
             const ae = parseAppError(err);
             useNotifications.getState().push("error", ae.message, ae.detail ?? undefined);

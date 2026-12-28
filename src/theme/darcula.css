@@ -127,6 +127,33 @@
   /* Typography & Unified Rounded Card System */
   --font-ui: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  --font-size-ui: 13px;
+  --font-size-ui-sm: 12px;
+  --font-size-ui-xs: 11px;
+  --tree-row-height: 26px;
+  --sidebar-project-row-height: 34px;
+  --sidebar-file-row-height: 32px;
+
+  /* Sidebar Section Frosted-Glass Headers (Sapphire × Amber, Translucent) */
+  --sidebar-glass-sheen: linear-gradient(115deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.08) 42%, transparent 62%);
+  --sidebar-hdr-inset: inset 0 1px 0 rgba(255, 255, 255, 0.82), inset 0 -1px 0 rgba(0, 0, 0, 0.04);
+  --sidebar-hdr-btn-hover: rgba(255, 255, 255, 0.42);
+
+  --sidebar-proj-bg: linear-gradient(135deg, rgba(37, 99, 235, 0.26) 0%, rgba(79, 140, 245, 0.14) 100%);
+  --sidebar-proj-bd: rgba(37, 99, 235, 0.44);
+  --sidebar-proj-fg: #0f326e;
+  --sidebar-proj-bar: #2563eb;
+  --sidebar-proj-badge-bg: rgba(37, 99, 235, 0.88);
+  --sidebar-proj-badge-fg: #ffffff;
+  --sidebar-proj-glow: 0 4px 12px rgba(37, 99, 235, 0.20);
+
+  --sidebar-file-bg: linear-gradient(135deg, rgba(217, 119, 6, 0.28) 0%, rgba(245, 158, 11, 0.15) 100%);
+  --sidebar-file-bd: rgba(180, 96, 6, 0.46);
+  --sidebar-file-fg: #5c2e02;
+  --sidebar-file-bar: #d97706;
+  --sidebar-file-badge-bg: rgba(202, 108, 6, 0.90);
+  --sidebar-file-badge-fg: #ffffff;
+  --sidebar-file-glow: 0 4px 12px rgba(217, 119, 6, 0.20);
 
   --topbar-height: 44px;
   --statusbar-height: 28px;
@@ -260,6 +287,27 @@
   --gutter-added: #64a870;
   --gutter-modified: #5e94d1;
   --gutter-deleted: #968e84;
+
+  /* Sidebar Section Frosted-Glass Headers (Sapphire × Amber, Translucent Dark) */
+  --sidebar-glass-sheen: linear-gradient(115deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.03) 40%, transparent 62%);
+  --sidebar-hdr-inset: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(0, 0, 0, 0.20);
+  --sidebar-hdr-btn-hover: rgba(255, 255, 255, 0.16);
+
+  --sidebar-proj-bg: linear-gradient(135deg, rgba(59, 130, 246, 0.42) 0%, rgba(37, 99, 235, 0.22) 100%);
+  --sidebar-proj-bd: rgba(118, 168, 255, 0.52);
+  --sidebar-proj-fg: #eaf2ff;
+  --sidebar-proj-bar: #60a5fa;
+  --sidebar-proj-badge-bg: rgba(96, 165, 250, 0.34);
+  --sidebar-proj-badge-fg: #f2f7ff;
+  --sidebar-proj-glow: 0 4px 14px rgba(37, 99, 235, 0.32);
+
+  --sidebar-file-bg: linear-gradient(135deg, rgba(245, 158, 11, 0.40) 0%, rgba(217, 119, 6, 0.22) 100%);
+  --sidebar-file-bd: rgba(251, 191, 76, 0.52);
+  --sidebar-file-fg: #fff4da;
+  --sidebar-file-bar: #fbbf24;
+  --sidebar-file-badge-bg: rgba(251, 191, 36, 0.32);
+  --sidebar-file-badge-fg: #fff8e8;
+  --sidebar-file-glow: 0 4px 14px rgba(217, 119, 6, 0.32);
 }
 
 * {
@@ -277,7 +325,7 @@ body,
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--font-size-ui);
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
@@ -371,6 +419,125 @@ body,
   background: var(--accent);
 }
 
+/* Sidebar Frosted-Glass Pill Section Headers */
+.hm-sidebar-sec-header {
+  position: relative;
+  height: 34px;
+  margin: 4px 6px 5px;
+  padding: 0 7px 0 12px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  backdrop-filter: blur(16px) saturate(190%);
+  -webkit-backdrop-filter: blur(16px) saturate(190%);
+  overflow: hidden;
+  cursor: grab;
+  transition: opacity 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.hm-sidebar-sec-header::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3.5px;
+  border-radius: 0 4px 4px 0;
+}
+.hm-sidebar-sec-header.is-projects {
+  background: var(--sidebar-glass-sheen), var(--sidebar-proj-bg);
+  border-color: var(--sidebar-proj-bd);
+  color: var(--sidebar-proj-fg);
+  box-shadow: var(--sidebar-proj-glow), var(--sidebar-hdr-inset);
+}
+.hm-sidebar-sec-header.is-projects::before {
+  background: var(--sidebar-proj-bar);
+  box-shadow: 0 0 8px var(--sidebar-proj-bar);
+}
+.hm-sidebar-sec-header.is-files {
+  background: var(--sidebar-glass-sheen), var(--sidebar-file-bg);
+  border-color: var(--sidebar-file-bd);
+  color: var(--sidebar-file-fg);
+  box-shadow: var(--sidebar-file-glow), var(--sidebar-hdr-inset);
+}
+.hm-sidebar-sec-header.is-files::before {
+  background: var(--sidebar-file-bar);
+  box-shadow: 0 0 8px var(--sidebar-file-bar);
+}
+.hm-sidebar-sec-header.is-grabbing {
+  cursor: grabbing;
+}
+.hm-sidebar-sec-header.is-dragging {
+  opacity: 0.48;
+}
+.hm-sidebar-sec-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  cursor: inherit;
+  min-width: 0;
+}
+.hm-sidebar-sec-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-ui-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.hm-sidebar-sec-header.is-projects .hm-sidebar-sec-count {
+  background: var(--sidebar-proj-badge-bg);
+  color: var(--sidebar-proj-badge-fg);
+}
+.hm-sidebar-sec-header.is-files .hm-sidebar-sec-count {
+  background: var(--sidebar-file-badge-bg);
+  color: var(--sidebar-file-badge-fg);
+}
+.hm-sidebar-sec-grip {
+  opacity: 0.42;
+  transition: opacity 0.14s ease;
+  flex-shrink: 0;
+}
+.hm-sidebar-sec-header:hover .hm-sidebar-sec-grip {
+  opacity: 0.88;
+}
+.hm-sidebar-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  opacity: 0.82;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+.hm-sidebar-sec-btn:hover {
+  background: var(--sidebar-hdr-btn-hover);
+  opacity: 1;
+}
+
 /* Left-aligned Tree Row (used in Git Log Changed Files, Stash Files, etc.) */
 .hm-tree-row {
   display: flex;
@@ -427,7 +594,7 @@ body,
   box-shadow: var(--shadow-btn);
   color: var(--text-bright);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-ui-sm);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -522,7 +689,7 @@ body,
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-ui-sm);
   font-weight: 500;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
@@ -547,7 +714,7 @@ body,
   background: var(--bg-input);
   color: var(--text-bright);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-ui-sm);
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
@@ -564,7 +731,7 @@ body,
   background: var(--bg-input);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-ui-sm);
   outline: none;
   cursor: pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -652,7 +819,7 @@ body,
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-ui-sm);
   text-align: left;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
@@ -1075,4 +1242,34 @@ body,
 .hm-branches-submenu-item.danger.active {
   background: var(--danger-bg);
   color: var(--danger-text);
+}
+
+@keyframes hm-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hm-spin {
+  animation: hm-spin 0.9s linear infinite;
+}
+
+@keyframes hm-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.hm-progress-indeterminate {
+  width: 38%;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  animation: hm-progress-indeterminate 1.2s ease-in-out infinite;
 }

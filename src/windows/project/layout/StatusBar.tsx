@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useStore } from "zustand";
-import { Bell, Check, Copy, Lock, PanelBottom, XCircle } from "lucide-react";
+import { Bell, Check, Copy, Loader2, Lock, PanelBottom, XCircle } from "lucide-react";
 import { api, parseAppError } from "@/ipc/client";
 import { isFileRef, isProjectRef, type Scope } from "@/ipc/types";
 import { ALL_LANGUAGES, detectLanguageByPath, getLanguageById } from "@/features/language/detect";
@@ -134,33 +134,84 @@ const ProjectStatusBridge: React.FC<{
       <GitOpBanner store={store} compact />
 
       {activeTask && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-          <span style={{ color: "var(--text-bright)" }}>
-            {activeTask.progress?.line || t("remote.runningTask", { label: activeTask.label })}
+        <div
+          data-testid="statusbar-active-task"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexShrink: 0,
+            maxWidth: "60%",
+            minWidth: 0,
+          }}
+        >
+          <Loader2
+            size={12}
+            className="hm-spin"
+            color="var(--accent)"
+            style={{ flexShrink: 0 }}
+          />
+          <span
+            data-testid="statusbar-task-label"
+            style={{
+              color: "var(--text-bright)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              minWidth: 0,
+            }}
+            title={
+              activeTask.progress?.line ||
+              t("remote.runningTask", { label: activeTask.label })
+            }
+          >
+            {activeTask.progress?.line ||
+              t("remote.runningTask", { label: activeTask.label })}
           </span>
-          {activeTask.progress?.percent != null && (
-            <div
-              style={{
-                width: 80,
-                height: 6,
-                background: "var(--border-subtle)",
-                borderRadius: 3,
-                overflow: "hidden",
-              }}
-            >
+          <div
+            style={{
+              width: 84,
+              height: 6,
+              background: "var(--border-subtle)",
+              borderRadius: 3,
+              overflow: "hidden",
+              flexShrink: 0,
+            }}
+          >
+            {activeTask.progress?.percent != null ? (
               <div
+                data-testid="statusbar-progress-fill"
                 style={{
                   width: `${activeTask.progress.percent}%`,
                   height: "100%",
                   background: "var(--accent)",
+                  transition: "width 0.12s ease",
                 }}
               />
-            </div>
+            ) : (
+              <div
+                data-testid="statusbar-progress-indeterminate"
+                className="hm-progress-indeterminate"
+              />
+            )}
+          </div>
+          {activeTask.progress?.percent != null && (
+            <span
+              data-testid="statusbar-progress-percent"
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: 10.5,
+                color: "var(--text-secondary)",
+                flexShrink: 0,
+              }}
+            >
+              {activeTask.progress.percent}%
+            </span>
           )}
           <button
             type="button"
             className="hm-icon-btn"
-            style={{ width: 18, height: 18 }}
+            style={{ width: 18, height: 18, flexShrink: 0 }}
             title={t("remote.cancelTask")}
             onClick={() => void api.gitTaskCancel(projectId, activeTask.taskId)}
           >

@@ -142,11 +142,13 @@ export const api = {
     sidebarWidth?: number;
     projectsCollapsed?: boolean;
     filesCollapsed?: boolean;
+    filesFirst?: boolean;
   }) =>
     invoke<void>("workspace_set_sidebar_ui", {
       sidebarWidth: params.sidebarWidth ?? null,
       projectsCollapsed: params.projectsCollapsed ?? null,
       filesCollapsed: params.filesCollapsed ?? null,
+      filesFirst: params.filesFirst ?? null,
     }),
   looseUiLoad: (fileId: string) =>
     invoke<LooseFileUiState>("loose_ui_load", { fileId }),
@@ -321,6 +323,18 @@ export const api = {
     opts?: { isRemote?: boolean; detach?: boolean; mode?: "normal" | "smart" | "force" },
   ) =>
     invoke<CheckoutResult>("git_checkout", {
+      projectId,
+      target,
+      isRemote: opts?.isRemote ?? false,
+      detach: opts?.detach ?? false,
+      mode: opts?.mode ?? "normal",
+    }),
+  gitCheckoutStart: (
+    projectId: string,
+    target: string,
+    opts?: { isRemote?: boolean; detach?: boolean; mode?: "normal" | "smart" | "force" },
+  ) =>
+    invoke<string>("git_checkout_start", {
       projectId,
       target,
       isRemote: opts?.isRemote ?? false,

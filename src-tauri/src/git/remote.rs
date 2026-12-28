@@ -19,6 +19,42 @@ pub struct GitTaskDoneEvent {
     pub summary: String,
     pub output: String,
     pub rejected_non_ff: bool,
+    pub conflict_local_changes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout_target: Option<String>,
+    pub checkout_is_remote: bool,
+    pub checkout_detach: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout_recent_branch: Option<String>,
+    pub warning: bool,
+}
+
+impl GitTaskDoneEvent {
+    pub fn simple(
+        project_id: String,
+        task_id: String,
+        action: impl Into<String>,
+        ok: bool,
+        summary: String,
+        output: String,
+        rejected_non_ff: bool,
+    ) -> Self {
+        Self {
+            project_id,
+            task_id,
+            action: action.into(),
+            ok,
+            summary,
+            output,
+            rejected_non_ff,
+            conflict_local_changes: false,
+            checkout_target: None,
+            checkout_is_remote: false,
+            checkout_detach: false,
+            checkout_recent_branch: None,
+            warning: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -269,15 +305,7 @@ pub fn start_fetch(app: AppHandle, ctx: Arc<ProjectContext>, git_exe: String) ->
         let _ = app.emit_to(
             "main",
             "git://task-done",
-            GitTaskDoneEvent {
-                project_id: ctx.id.clone(),
-                task_id: tid,
-                action: "fetch".to_string(),
-                ok,
-                summary,
-                output,
-                rejected_non_ff: false,
-            },
+            GitTaskDoneEvent::simple(ctx.id.clone(), tid, "fetch", ok, summary, output, false),
         );
     });
 
@@ -358,15 +386,15 @@ pub fn start_push(
         let _ = app.emit_to(
             "main",
             "git://task-done",
-            GitTaskDoneEvent {
-                project_id: ctx.id.clone(),
-                task_id: tid,
-                action: "push".to_string(),
+            GitTaskDoneEvent::simple(
+                ctx.id.clone(),
+                tid,
+                "push",
                 ok,
                 summary,
                 output,
                 rejected_non_ff,
-            },
+            ),
         );
     });
 
@@ -521,15 +549,7 @@ pub fn start_update_project(
         let _ = app.emit_to(
             "main",
             "git://task-done",
-            GitTaskDoneEvent {
-                project_id: ctx.id.clone(),
-                task_id: tid,
-                action: "update".to_string(),
-                ok,
-                summary,
-                output,
-                rejected_non_ff: false,
-            },
+            GitTaskDoneEvent::simple(ctx.id.clone(), tid, "update", ok, summary, output, false),
         );
     });
 
@@ -601,15 +621,7 @@ pub fn start_pull(
         let _ = app.emit_to(
             "main",
             "git://task-done",
-            GitTaskDoneEvent {
-                project_id: ctx.id.clone(),
-                task_id: tid,
-                action: "pull".to_string(),
-                ok,
-                summary,
-                output,
-                rejected_non_ff: false,
-            },
+            GitTaskDoneEvent::simple(ctx.id.clone(), tid, "pull", ok, summary, output, false),
         );
     });
 

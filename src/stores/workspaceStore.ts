@@ -10,7 +10,7 @@ import {
   type ProjectInfo,
   type WorkspaceState,
 } from "@/ipc/types";
-import { applyDocumentTheme } from "@/theme/themeUtils";
+import { applyDocumentTheme, applyDocumentUiFontSize } from "@/theme/themeUtils";
 import { useAppConfigStore } from "./appConfigStore";
 import { useLooseFileStore } from "./looseFileStore";
 import { useNotifications } from "./notifications";
@@ -72,6 +72,13 @@ interface WorkspaceStoreState {
   recentFilesOpen: boolean;
   vcsPopupOpen: boolean;
   pushRejectedPrompt: { projectId: string; output: string } | null;
+  smartCheckoutPrompt: {
+    projectId: string;
+    target: string;
+    isRemote: boolean;
+    detach: boolean;
+    output: string;
+  } | null;
   findFileOpen: boolean;
   settingsOpen: boolean;
   gitInitModalProjectId: string | null;
@@ -86,6 +93,7 @@ interface WorkspaceStoreState {
   setSidebarWidth: (width: number) => void;
   toggleProjectsCollapsed: () => void;
   toggleFilesCollapsed: () => void;
+  setFilesFirst: (filesFirst: boolean) => void;
   toggleExpandedProject: (projectId: string) => void;
 
   activateEntry: (
@@ -113,6 +121,15 @@ interface WorkspaceStoreState {
   setRecentFilesOpen: (open: boolean) => void;
   setVcsPopupOpen: (open: boolean) => void;
   setPushRejectedPrompt: (prompt: { projectId: string; output: string } | null) => void;
+  setSmartCheckoutPrompt: (
+    prompt: {
+      projectId: string;
+      target: string;
+      isRemote: boolean;
+      detach: boolean;
+      output: string;
+    } | null,
+  ) => void;
   setFindFileOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   openGitInitModal: (projectId: string) => void;
@@ -136,6 +153,7 @@ const DEFAULT_WORKSPACE: WorkspaceState = {
   sidebarWidth: 280,
   projectsCollapsed: false,
   filesCollapsed: false,
+  filesFirst: false,
 };
 
 let sidebarPersistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -161,6 +179,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   recentFilesOpen: false,
   vcsPopupOpen: false,
   pushRejectedPrompt: null,
+  smartCheckoutPrompt: null,
   findFileOpen: false,
   settingsOpen: false,
   gitInitModalProjectId: null,
@@ -178,6 +197,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       ]);
 
       applyDocumentTheme(settings.theme);
+      applyDocumentUiFontSize(settings.uiFontSize);
       const cfg = useAppConfigStore.getState();
       cfg.setSettingsDirect(settings);
       cfg.setCommitHistory(history);
@@ -255,6 +275,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     const next = !get().workspace.filesCollapsed;
     set((s) => ({ workspace: { ...s.workspace, filesCollapsed: next } }));
     void api.workspaceSetSidebarUi({ filesCollapsed: next }).catch(() => {});
+  },
+
+  setFilesFirst: (filesFirst) => {
+    if (get().workspace.filesFirst === filesFirst) return;
+    set((s) => ({ workspace: { ...s.workspace, filesFirst } }));
+    void api.workspaceSetSidebarUi({ filesFirst }).catch(() => {});
   },
 
   toggleExpandedProject: (projectId) => {
@@ -617,11 +643,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   },
 
   cycleActiveEntry: async (delta) => {
-    const { projects, files, active } = get().workspace;
-    const ordered: EntryRef[] = [
-      ...projects.map((p): EntryRef => ({ project: p.id })),
-      ...files.map((f): EntryRef => ({ file: f.id })),
-    ];
+    const { projects, files, active, filesFirst } = get().workspace;
+    const projectRefs = projects.map((p): EntryRef => ({ project: p.id }));
+    const fileRefs = files.map((f): EntryRef => ({ file: f.id }));
+    const ordered: EntryRef[] = filesFirst
+      ? [...fileRefs, ...projectRefs]
+      : [...projectRefs, ...fileRefs];
     if (ordered.length === 0) return;
 
     const curIdx = ordered.findIndex((item) => {
@@ -695,6 +722,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   setRecentFilesOpen: (recentFilesOpen) => set({ recentFilesOpen }),
   setVcsPopupOpen: (vcsPopupOpen) => set({ vcsPopupOpen }),
   setPushRejectedPrompt: (pushRejectedPrompt) => set({ pushRejectedPrompt }),
+  setSmartCheckoutPrompt: (smartCheckoutPrompt) => set({ smartCheckoutPrompt }),
   setFindFileOpen: (findFileOpen) => set({ findFileOpen }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   openGitInitModal: (projectId) => set({ gitInitModalProjectId: projectId }),

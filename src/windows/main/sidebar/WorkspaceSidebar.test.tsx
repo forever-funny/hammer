@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@/i18n";
 import { useAppConfigStore } from "@/stores/appConfigStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -49,6 +49,10 @@ vi.mock("@/windows/project/editor/monacoModels", () => ({
 }));
 
 describe("WorkspaceSidebar accordion and loose files", () => {
+  afterEach(() => {
+    clearAllProjectStores();
+  });
+
   beforeEach(() => {
     clearAllProjectStores();
     mockInvoke.mockReset();
@@ -143,6 +147,7 @@ describe("WorkspaceSidebar accordion and loose files", () => {
         sidebarWidth: 280,
         projectsCollapsed: false,
         filesCollapsed: false,
+        filesFirst: false,
       },
       expandedProjectId: "p1",
     });
@@ -317,5 +322,76 @@ describe("WorkspaceSidebar accordion and loose files", () => {
       relPath: "src/main.tsx",
       isDir: false,
     });
+  });
+
+  it("stacks sections tightly right below each other and persists dragged section order", async () => {
+    const store1 = getOrCreateProjectStore("p1");
+    useWorkspaceStore.setState({ expandedProjectId: null });
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    const projectsSec = screen.getByTestId("sidebar-section-projects");
+    const filesSec = screen.getByTestId("sidebar-section-files");
+
+    // Both sections shrink-wrap to content height instead of stretching Projects to fill the sidebar
+    expect(projectsSec.style.flex).toBe("0 1 auto");
+    expect(filesSec.style.flex).toBe("0 1 auto");
+    expect(
+      Boolean(
+        projectsSec.compareDocumentPosition(filesSec) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Mock bounding rects so dragging Files header above Projects midpoint swaps order
+    vi.spyOn(projectsSec, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      bottom: 200,
+      height: 200,
+      left: 0,
+      right: 280,
+      width: 280,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(filesSec, "getBoundingClientRect").mockReturnValue({
+      top: 200,
+      bottom: 320,
+      height: 120,
+      left: 0,
+      right: 280,
+      width: 280,
+      x: 0,
+      y: 200,
+      toJSON: () => ({}),
+    });
+
+    const filesHeader = screen.getByTestId("sidebar-section-header-files");
+    act(() => {
+      filesHeader.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientY: 216 }),
+      );
+      window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientY: 40 }));
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientY: 40 }));
+    });
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().workspace.filesFirst).toBe(true);
+      expect(mockInvoke).toHaveBeenCalledWith("workspace_set_sidebar_ui", {
+        sidebarWidth: null,
+        projectsCollapsed: null,
+        filesCollapsed: null,
+        filesFirst: true,
+      });
+    });
+
+    const projectsAfter = screen.getByTestId("sidebar-section-projects");
+    const filesAfter = screen.getByTestId("sidebar-section-files");
+    expect(
+      Boolean(
+        filesAfter.compareDocumentPosition(projectsAfter) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
   });
 });

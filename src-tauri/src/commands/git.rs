@@ -4,8 +4,8 @@ use crate::git::branch::{
     check_branch_name, checkout_and_rebase_onto_current, checkout_target, compare_refs,
     create_branch, create_tag, delete_branch, delete_tag, list_branches, merge_into_current,
     push_tag, rebase_current_onto, remote_add, remote_remove, remote_set_url, rename_branch,
-    restore_branch, BranchCompareResult, BranchesSnapshot, CheckoutResult, CreateBranchRequest,
-    DeleteBranchResult, GitOpResult,
+    restore_branch, start_checkout, BranchCompareResult, BranchesSnapshot, CheckoutResult,
+    CreateBranchRequest, DeleteBranchResult, GitOpResult,
 };
 use crate::git::commit::{
     add_files, add_to_gitignore, commit_selected, get_amend_info, get_git_file_content,
@@ -288,6 +288,23 @@ pub async fn git_checkout(
         &mode,
     )
     .await
+}
+
+#[tauri::command]
+pub fn git_checkout_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    target: String,
+    is_remote: bool,
+    detach: bool,
+    mode: String,
+) -> AppResult<String> {
+    let ctx = state.get_project(&project_id)?;
+    let git_exe = state.require_git_executable()?;
+    Ok(start_checkout(
+        app, ctx, git_exe, target, is_remote, detach, mode,
+    ))
 }
 
 #[tauri::command]

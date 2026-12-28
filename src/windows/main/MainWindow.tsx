@@ -15,6 +15,7 @@ import { api, events } from "@/ipc/client";
 import { isFileRef, isProjectRef, type LooseFileEntry } from "@/ipc/types";
 import { GIT_ONLY_COMMANDS, matchKeyEvent } from "@/keymap/registry";
 import { useAppConfigStore } from "@/stores/appConfigStore";
+import { useAppUpdateStore } from "@/stores/appUpdateStore";
 import { useLooseFileStore } from "@/stores/looseFileStore";
 import { useNotifications } from "@/stores/notifications";
 import {
@@ -50,7 +51,11 @@ import { PushDialog } from "@/windows/project/remote/PushDialog";
 import { UpdateProjectDialog } from "@/windows/project/remote/UpdateProjectDialog";
 import { GitConsolePanel } from "@/windows/project/console/GitConsolePanel";
 import { GitLogPanel } from "@/windows/project/log/GitLogPanel";
-import { BranchCompareModal, BranchesPopup } from "@/windows/project/branches/BranchesPopup";
+import {
+  BranchCompareModal,
+  BranchesPopup,
+  SmartCheckoutDialog,
+} from "@/windows/project/branches/BranchesPopup";
 import { ConflictsDialog } from "@/windows/project/merge/ConflictsDialog";
 import { ThreeWayMergeModal } from "@/windows/project/merge/ThreeWayMergeModal";
 import { InteractiveRebaseDialog } from "@/windows/project/merge/InteractiveRebaseDialog";
@@ -115,6 +120,7 @@ export const MainWindow: React.FC = () => {
   const setRecentFilesOpen = useWorkspaceStore((s) => s.setRecentFilesOpen);
   const setVcsPopupOpen = useWorkspaceStore((s) => s.setVcsPopupOpen);
   const setPushRejectedPrompt = useWorkspaceStore((s) => s.setPushRejectedPrompt);
+  const setSmartCheckoutPrompt = useWorkspaceStore((s) => s.setSmartCheckoutPrompt);
   const setFindFileOpen = useWorkspaceStore((s) => s.setFindFileOpen);
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
   const closeGitInitModal = useWorkspaceStore((s) => s.closeGitInitModal);
@@ -163,6 +169,8 @@ export const MainWindow: React.FC = () => {
   useEffect(() => {
     let disposed = false;
     void initWorkspace();
+    void useAppUpdateStore.getState().loadCurrentVersion();
+    void useAppUpdateStore.getState().checkForUpdates({ silent: true });
 
     const unlisteners = [
       events.onWorkspaceChanged((ws) => {
@@ -197,7 +205,7 @@ export const MainWindow: React.FC = () => {
       events.onFsChanged((ev) => {
         const store = getProjectStore(ev.projectId);
         if (!store) return;
-        void store.getState().handleExternalFsChanges(ev.paths);
+        void store.getState().handleExternalFsChanges(ev.paths, ev.fullRefresh);
         if (ev.modulesChanged) {
           void api
             .projectInfo(ev.projectId)
@@ -226,18 +234,33 @@ export const MainWindow: React.FC = () => {
       }),
       events.onGitTaskDone((ev) => {
         const store = getProjectStore(ev.projectId);
-        store?.getState().setActiveTask(null);
+        store?.getState().completeTask(ev.taskId);
         if (!ev.ok && ev.action === "push" && ev.rejectedNonFf) {
           setPushRejectedPrompt({ projectId: ev.projectId, output: ev.output });
           return;
         }
+        if (
+          !ev.ok &&
+          ev.action === "checkout" &&
+          ev.conflictLocalChanges &&
+          ev.checkoutTarget
+        ) {
+          setSmartCheckoutPrompt({
+            projectId: ev.projectId,
+            target: ev.checkoutTarget,
+            isRemote: Boolean(ev.checkoutIsRemote),
+            detach: Boolean(ev.checkoutDetach),
+            output: ev.output,
+          });
+          return;
+        }
+        if (ev.ok && ev.action === "checkout" && ev.checkoutRecentBranch) {
+          store?.getState().recordRecentBranch(ev.checkoutRecentBranch);
+        }
+        const level = ev.ok ? (ev.warning ? "warning" : "success") : "error";
         useNotifications
           .getState()
-          .push(
-            ev.ok ? "success" : "error",
-            ev.summary,
-            ev.output || undefined,
-          );
+          .push(level, ev.summary, ev.output || undefined);
       }),
       events.onCloneDone((ev) => {
         useNotifications.getState().dismiss(`ntf-key-clone-${ev.taskId}`);
@@ -562,6 +585,7 @@ export const MainWindow: React.FC = () => {
           if (wsState.findFileOpen) setFindFileOpen(false);
           else if (wsState.recentFilesOpen) setRecentFilesOpen(false);
           else if (wsState.vcsPopupOpen) setVcsPopupOpen(false);
+          else if (wsState.smartCheckoutPrompt) setSmartCheckoutPrompt(null);
           else if (wsState.branchesPopupOpen) setBranchesPopupOpen(false);
           else if (wsState.pullDialogOpen) setPullDialogOpen(false);
           else if (wsState.cloneDialogOpen) setCloneDialogOpen(false);
@@ -1264,6 +1288,7 @@ export const MainWindow: React.FC = () => {
       <CloneDialog />
       {gitAvailable && <VcsOperationsPopup store={activeProjectStore} />}
       {gitAvailable && <BranchesPopup store={activeProjectStore} />}
+      {gitAvailable && <SmartCheckoutDialog />}
       {gitAvailable && <BranchCompareModal store={activeProjectStore} />}
       {gitAvailable && <ConflictsDialog store={activeProjectStore} />}
       {gitAvailable && <ThreeWayMergeModal store={activeProjectStore} />}

@@ -17,6 +17,7 @@ pub async fn settings_update(
     mut settings: AppSettings,
 ) -> AppResult<AppSettings> {
     settings.max_loaded_projects = settings.max_loaded_projects.clamp(1, 20);
+    settings.ui_font_size = settings.ui_font_size.clamp(11, 18);
     let prev_git_path = state.settings.read().git_path.clone();
     save_settings(&state.data_dir, &settings)?;
     *state.settings.write() = settings.clone();

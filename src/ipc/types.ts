@@ -10,9 +10,9 @@ export interface AppSettings {
   language: string;
   fontFamily: string;
   fontSize: number;
+  uiFontSize: number;
   tabSize: number;
   wordWrap: boolean;
-  autoSave: boolean;
   gitPath: string | null;
   updateMethod: "merge" | "rebase" | string;
   showUnformattedBanner: boolean;
@@ -87,6 +87,7 @@ export interface WorkspaceState {
   sidebarWidth: number;
   projectsCollapsed: boolean;
   filesCollapsed: boolean;
+  filesFirst: boolean;
 }
 
 export type OpenResult =
@@ -177,6 +178,7 @@ export interface FsChangedEvent {
   projectId: string;
   paths: string[];
   modulesChanged: boolean;
+  fullRefresh?: boolean;
 }
 
 export interface GitRefsChangedEvent {
@@ -341,11 +343,17 @@ export interface GitProgressEvent {
 export interface GitTaskDoneEvent {
   projectId: string;
   taskId: string;
-  action: "fetch" | "push" | "update" | "pull" | string;
+  action: "fetch" | "push" | "update" | "pull" | "checkout" | string;
   ok: boolean;
   summary: string;
   output: string;
   rejectedNonFf?: boolean;
+  conflictLocalChanges?: boolean;
+  checkoutTarget?: string;
+  checkoutIsRemote?: boolean;
+  checkoutDetach?: boolean;
+  checkoutRecentBranch?: string;
+  warning?: boolean;
 }
 
 export interface CloneDoneEvent {

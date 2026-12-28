@@ -254,4 +254,30 @@ describe("Per-project store isolation, dirty LRU guard, and subdir viewPrefix", 
     expect(store.getState().checkedPaths.has("docs/design.md")).toBe(true);
     expect(store.getState().checkedPaths.has("src/lib.rs")).toBe(false);
   });
+
+  it("cancels pending persistUi timer when a project store is destroyed", () => {
+    vi.useFakeTimers();
+    try {
+      const store = getOrCreateProjectStore("timer-proj");
+      store.getState().setProjectInfo({
+        id: "timer-proj",
+        root: "C:/demo/repo",
+        name: "repo",
+        kind: "folder",
+        repoRoot: null,
+        repoName: null,
+        viewPrefix: "",
+        modules: [],
+      });
+
+      mockInvoke.mockClear();
+      store.getState().persistUi();
+      clearAllProjectStores();
+      vi.advanceTimersByTime(500);
+
+      expect(mockInvoke).not.toHaveBeenCalledWith("project_ui_save", expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

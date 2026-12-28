@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::platform::configure_no_window_async;
+use crate::platform::{configure_no_window_async, ProcessTreeGuard};
 use chrono::Utc;
 use serde::Serialize;
 use std::path::Path;
@@ -124,6 +124,7 @@ pub async fn run_git(
             e.to_string(),
         )
     })?;
+    let mut tree_guard = ProcessTreeGuard::attach_child(&child);
 
     if let Some(input) = opts.stdin {
         if let Some(mut stdin) = child.stdin.take() {
@@ -134,8 +135,12 @@ pub async fn run_git(
 
     let timeout = Duration::from_secs(opts.timeout_secs.unwrap_or(120));
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(res) => res.map_err(|e| AppError::git("等待 Git 进程失败", e.to_string()))?,
+        Ok(res) => {
+            tree_guard.disarm();
+            res.map_err(|e| AppError::git("等待 Git 进程失败", e.to_string()))?
+        }
         Err(_) => {
+            tree_guard.terminate();
             return Err(AppError::new(
                 "GIT_TIMEOUT",
                 format!("Git 命令执行超时（超过 {} 秒）", timeout.as_secs()),
@@ -175,6 +180,12 @@ pub async fn run_git_checked(
     Ok(out)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GitStreamingOptions {
+    pub force_c_locale: bool,
+    pub emit_console: bool,
+}
+
 pub async fn run_git_streaming(
     app: &AppHandle,
     project_id: &str,
@@ -182,6 +193,33 @@ pub async fn run_git_streaming(
     git_exe: &str,
     cwd: &Path,
     args: &[&str],
+    cancel_rx: oneshot::Receiver<()>,
+) -> AppResult<GitOutput> {
+    run_git_streaming_with_opts(
+        app,
+        project_id,
+        task_id,
+        git_exe,
+        cwd,
+        args,
+        GitStreamingOptions {
+            force_c_locale: false,
+            emit_console: true,
+        },
+        cancel_rx,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_git_streaming_with_opts(
+    app: &AppHandle,
+    project_id: &str,
+    task_id: &str,
+    git_exe: &str,
+    cwd: &Path,
+    args: &[&str],
+    opts: GitStreamingOptions,
     mut cancel_rx: oneshot::Receiver<()>,
 ) -> AppResult<GitOutput> {
     if git_exe.trim().is_empty() {
@@ -207,9 +245,14 @@ pub async fn run_git_streaming(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    if opts.force_c_locale {
+        cmd.env("LC_ALL", "C");
+    }
+
     let mut child = cmd.spawn().map_err(|e| {
         AppError::with_detail("GIT_SPAWN_ERROR", "无法启动 Git 进程", e.to_string())
     })?;
+    let mut tree_guard = ProcessTreeGuard::attach_child(&child);
 
     let mut stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -227,6 +270,8 @@ pub async fn run_git_streaming(
     let tid_clone = task_id.to_string();
     let stderr_task = tokio::spawn(async move {
         let mut full_stderr = Vec::new();
+        let mut last_emit: Option<Instant> = None;
+        let mut last_phase = String::new();
         if let Some(err_stream) = stderr_pipe {
             let mut reader = BufReader::new(err_stream);
             let mut line_buf = Vec::new();
@@ -239,17 +284,26 @@ pub async fn run_git_streaming(
                         let text = String::from_utf8_lossy(&line_buf).trim().to_string();
                         if !text.is_empty() {
                             let (phase, percent) = parse_progress_line(&text);
-                            let _ = app_clone.emit_to(
-                                "main",
-                                "git://progress",
-                                GitProgressEvent {
-                                    project_id: pid_clone.clone(),
-                                    task_id: tid_clone.clone(),
-                                    phase,
-                                    percent,
-                                    line: text,
-                                },
-                            );
+                            let should_emit = phase != last_phase
+                                || percent == Some(100)
+                                || last_emit
+                                    .map(|t| t.elapsed() >= Duration::from_millis(60))
+                                    .unwrap_or(true);
+                            if should_emit {
+                                last_emit = Some(Instant::now());
+                                last_phase = phase.clone();
+                                let _ = app_clone.emit_to(
+                                    "main",
+                                    "git://progress",
+                                    GitProgressEvent {
+                                        project_id: pid_clone.clone(),
+                                        task_id: tid_clone.clone(),
+                                        phase,
+                                        percent,
+                                        line: text,
+                                    },
+                                );
+                            }
                         }
                     }
                     Err(_) => break,
@@ -261,10 +315,13 @@ pub async fn run_git_streaming(
 
     let exit_status = tokio::select! {
         res = child.wait() => {
+            tree_guard.disarm();
             res.map_err(|e| AppError::git("等待 Git 进程失败", e.to_string()))?
         }
         _ = &mut cancel_rx => {
+            tree_guard.terminate();
             let _ = child.kill().await;
+            let _ = child.wait().await;
             return Err(AppError::new("GIT_CANCELLED", "操作已取消"));
         }
     };
@@ -281,7 +338,9 @@ pub async fn run_git_streaming(
         duration_ms,
     };
 
-    emit_console_entry(Some(app), Some(project_id), args, &result);
+    if opts.emit_console {
+        emit_console_entry(Some(app), Some(project_id), args, &result);
+    }
     Ok(result)
 }
 
@@ -311,7 +370,7 @@ async fn read_until_cr_or_lf<R: AsyncBufReadExt + Unpin>(
 
 pub fn parse_progress_line(line: &str) -> (String, Option<u32>) {
     let phase = line.split(':').next().unwrap_or(line).trim().to_string();
-    let percent = line.split('%').next().and_then(|prefix| {
+    let percent = line.split_once('%').and_then(|(prefix, _)| {
         prefix
             .split(|c: char| !c.is_ascii_digit())
             .rfind(|s| !s.is_empty())
@@ -357,5 +416,25 @@ fn truncate_console(s: &str, max_chars: usize) -> String {
         let mut out: String = s.chars().take(max_chars).collect();
         out.push_str("\n…（输出过长已截断）");
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_progress_line;
+
+    #[test]
+    fn parses_checkout_updating_files_progress() {
+        let (phase, pct) = parse_progress_line("Updating files:  42% (20624/49107)");
+        assert_eq!(phase, "Updating files");
+        assert_eq!(pct, Some(42));
+
+        let (phase2, pct2) = parse_progress_line("Updating files: 100% (49107/49107), done.");
+        assert_eq!(phase2, "Updating files");
+        assert_eq!(pct2, Some(100));
+
+        let (phase3, pct3) = parse_progress_line("Switched to branch 'release-4.0.0.5'");
+        assert_eq!(phase3, "Switched to branch 'release-4.0.0.5'");
+        assert_eq!(pct3, None);
     }
 }

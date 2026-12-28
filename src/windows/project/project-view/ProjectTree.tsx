@@ -19,6 +19,7 @@ import type { FsEntry, Scope, StatusEntry } from "@/ipc/types";
 import { useAppConfigStore } from "@/stores/appConfigStore";
 import type { ProjectStoreApi } from "@/stores/projectStoreFactory";
 import { useNotifications } from "@/stores/notifications";
+import { getTreeRowHeight, normalizeUiFontSize } from "@/theme/themeUtils";
 import { ContextMenu, type ContextMenuItem } from "@/components/ContextMenu";
 import { PromptDialog } from "@/components/PromptDialog";
 
@@ -28,28 +29,36 @@ interface FlatTreeRow {
   expanded: boolean;
 }
 
-function FileTypeIcon({ entry, expanded }: { entry: FsEntry; expanded: boolean }) {
+function FileTypeIcon({
+  entry,
+  expanded,
+  size,
+}: {
+  entry: FsEntry;
+  expanded: boolean;
+  size: number;
+}) {
   if (entry.isDir) {
     return expanded ? (
-      <FolderOpen size={14} color="#8c939e" style={{ flexShrink: 0 }} />
+      <FolderOpen size={size} color="#8c939e" style={{ flexShrink: 0 }} />
     ) : (
-      <Folder size={14} color="#8c939e" style={{ flexShrink: 0 }} />
+      <Folder size={size} color="#8c939e" style={{ flexShrink: 0 }} />
     );
   }
   const lower = entry.name.toLowerCase();
   if (/\.(png|jpg|jpeg|gif|svg|webp|ico|bmp)$/.test(lower)) {
-    return <ImageIcon size={14} color="#c77dbb" style={{ flexShrink: 0 }} />;
+    return <ImageIcon size={size} color="#c77dbb" style={{ flexShrink: 0 }} />;
   }
   if (/\.(json|jsonc|yaml|yml|toml|xml|properties|ini)$/.test(lower)) {
-    return <FileJson size={14} color="#e0a84c" style={{ flexShrink: 0 }} />;
+    return <FileJson size={size} color="#e0a84c" style={{ flexShrink: 0 }} />;
   }
   if (/\.(md|markdown|txt)$/.test(lower)) {
-    return <FileText size={14} color="#6897bb" style={{ flexShrink: 0 }} />;
+    return <FileText size={size} color="#6897bb" style={{ flexShrink: 0 }} />;
   }
   if (/\.(ts|tsx|js|jsx|rs|java|kt|go|py|c|cpp|cs|html|css|scss|sql|sh)$/.test(lower)) {
-    return <FileCode2 size={14} color="#56a8f5" style={{ flexShrink: 0 }} />;
+    return <FileCode2 size={size} color="#56a8f5" style={{ flexShrink: 0 }} />;
   }
-  return <File size={14} color="#868a91" style={{ flexShrink: 0 }} />;
+  return <File size={size} color="#868a91" style={{ flexShrink: 0 }} />;
 }
 
 interface Props {
@@ -78,6 +87,11 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
   const selectedTreeNode = useStore(store, (s) => s.selectedTreeNode);
   const setSelectedTreeNode = useStore(store, (s) => s.setSelectedTreeNode);
   const flashStatus = useAppConfigStore((s) => s.flashStatus);
+  const rawUiFontSize = useAppConfigStore((s) => s.settings?.uiFontSize);
+  const uiFontSize = normalizeUiFontSize(rawUiFontSize);
+  const rowHeight = getTreeRowHeight(uiFontSize);
+  const iconSize = Math.max(13, Math.round(uiFontSize * 1.08));
+  const chevronSize = Math.max(12, Math.round(uiFontSize));
 
   const scope: Scope = useMemo(() => ({ project: projectId }), [projectId]);
   const rootPrefix = projectInfo?.viewPrefix ?? "";
@@ -153,9 +167,13 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
   const virtualizer = useVirtualizer({
     count: flatRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 24,
+    estimateSize: () => rowHeight,
     overscan: 16,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowHeight, virtualizer]);
 
   const locateFile = useCallback(
     async (relPath: string) => {
@@ -416,8 +434,9 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
       style={{
         display: "flex",
         flexDirection: "column",
-        flex: 1,
-        minHeight: 100,
+        flex: "0 1 auto",
+        minHeight: flatRows.length > 0 ? Math.min(rowHeight * 4, virtualizer.getTotalSize()) : 0,
+        overflow: "hidden",
         background: "transparent",
       }}
       onKeyDown={(e) => {
@@ -441,14 +460,14 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
       {/* Virtualized Tree Area (indented one level inside accordion project row) */}
       <div
         ref={scrollRef}
-        style={{ flex: 1, overflow: "auto", position: "relative", paddingTop: 2 }}
+        style={{ flex: "0 1 auto", minHeight: 0, overflow: "auto", position: "relative", paddingTop: 2 }}
         onContextMenu={(e) => {
           e.preventDefault();
           setCtxMenu({ x: e.clientX, y: e.clientY, entry: null });
         }}
       >
         {flatRows.length === 0 ? (
-          <div style={{ padding: "10px 24px", fontSize: 11.5, color: "var(--text-muted)" }}>
+          <div style={{ padding: "10px 24px", fontSize: "var(--font-size-ui-sm)", color: "var(--text-muted)" }}>
             {t("projectTree.emptyDir")}
           </div>
         ) : (
@@ -488,7 +507,7 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
                     top: 0,
                     left: 6,
                     width: "calc(100% - 12px)",
-                    height: 24,
+                    height: rowHeight,
                     transform: `translateY(${vItem.start}px)`,
                     display: "flex",
                     alignItems: "center",
@@ -519,17 +538,17 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
                   >
                     {entry.isDir ? (
                       expanded ? (
-                        <ChevronDown size={13} color="var(--text-secondary)" />
+                        <ChevronDown size={chevronSize} color="var(--text-secondary)" />
                       ) : (
-                        <ChevronRight size={13} color="var(--text-secondary)" />
+                        <ChevronRight size={chevronSize} color="var(--text-secondary)" />
                       )
                     ) : null}
                   </span>
-                  <FileTypeIcon entry={entry} expanded={expanded} />
+                  <FileTypeIcon entry={entry} expanded={expanded} size={iconSize} />
                   <span
                     className={colorClass}
                     style={{
-                      fontSize: 12.5,
+                      fontSize: "var(--font-size-ui)",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",

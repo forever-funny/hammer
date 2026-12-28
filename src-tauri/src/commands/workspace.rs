@@ -379,10 +379,14 @@ pub fn workspace_set_sidebar_ui(
     sidebar_width: Option<u32>,
     projects_collapsed: Option<bool>,
     files_collapsed: Option<bool>,
+    files_first: Option<bool>,
 ) -> AppResult<()> {
-    state
-        .workspace
-        .set_sidebar_ui(sidebar_width, projects_collapsed, files_collapsed)
+    state.workspace.set_sidebar_ui(
+        sidebar_width,
+        projects_collapsed,
+        files_collapsed,
+        files_first,
+    )
 }
 
 #[tauri::command]

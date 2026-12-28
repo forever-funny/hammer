@@ -135,4 +135,80 @@ describe("BranchesPopup filtering and actions", () => {
     expect(screen.getByText("将 'feat/log-graph' 合并到 'main' 中")).toBeInTheDocument();
     expect(screen.getByText("删除")).toBeInTheDocument();
   });
+
+  it("starts streaming checkout task, records activeTask, and closes popup immediately", async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "git_branches") {
+        return Promise.resolve({
+          current: "main",
+          isDetached: false,
+          headSha: "abc1234",
+          local: [
+            {
+              name: "main",
+              fullRef: "refs/heads/main",
+              isRemote: false,
+              remote: null,
+              isCurrent: true,
+              upstream: "origin/main",
+              ahead: 0,
+              behind: 0,
+              lastCommitSha: "abc1234",
+              lastCommitSubject: "feat: init",
+              lastCommitTime: 1700000000,
+            },
+            {
+              name: "release-4.0.0.5",
+              fullRef: "refs/heads/release-4.0.0.5",
+              isRemote: false,
+              remote: null,
+              isCurrent: false,
+              upstream: null,
+              ahead: 0,
+              behind: 0,
+              lastCommitSha: "def5678",
+              lastCommitSubject: "release",
+              lastCommitTime: 1700000100,
+            },
+          ],
+          remote: [],
+          tags: [],
+          remotes: [],
+        });
+      }
+      if (cmd === "git_checkout_start") {
+        return Promise.resolve("task-checkout-1");
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const store = getOrCreateProjectStore("p1");
+    render(<BranchesPopup store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("release-4.0.0.5")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("release-4.0.0.5"));
+    const checkoutBtn = await screen.findByText("签出");
+    fireEvent.click(checkoutBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("git_checkout_start", {
+        projectId: "p1",
+        target: "release-4.0.0.5",
+        isRemote: false,
+        detach: false,
+        mode: "normal",
+      });
+    });
+
+    expect(store.getState().activeTask).toEqual({
+      taskId: "task-checkout-1",
+      action: "checkout",
+      label: "切换分支 release-4.0.0.5",
+      progress: null,
+    });
+    expect(useWorkspaceStore.getState().branchesPopupOpen).toBe(false);
+  });
 });

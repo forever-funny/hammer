@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import "@/i18n";
 import { useAppConfigStore } from "@/stores/appConfigStore";
 import { useLooseFileStore } from "@/stores/looseFileStore";
 import { useNotifications } from "@/stores/notifications";
-import { clearAllProjectStores } from "@/stores/projectStoreFactory";
+import { clearAllProjectStores, getOrCreateProjectStore } from "@/stores/projectStoreFactory";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { StatusBar } from "./StatusBar";
 
@@ -69,6 +69,7 @@ describe("StatusBar component", () => {
         sidebarWidth: 280,
         projectsCollapsed: false,
         filesCollapsed: false,
+        filesFirst: false,
       },
     });
   });
@@ -127,5 +128,66 @@ describe("StatusBar component", () => {
     expect(screen.queryByTestId("statusbar-copy-path")).not.toBeInTheDocument();
     expect(screen.getByText("UTF-8")).toBeInTheDocument();
     expect(screen.getByText("LF")).toBeInTheDocument();
+  });
+
+  it("renders indeterminate and determinate progress in StatusBar for active checkout task", () => {
+    useWorkspaceStore.setState((s) => ({
+      workspace: {
+        ...s.workspace,
+        projects: [
+          {
+            id: "p1",
+            path: "C:\\demo\\repo",
+            name: "repo",
+            kind: "git" as const,
+            missing: false,
+            loaded: true,
+          },
+        ],
+        active: { project: "p1" },
+      },
+    }));
+    const store = getOrCreateProjectStore("p1");
+    store.setState({
+      projectInfo: {
+        id: "p1",
+        root: "C:\\demo\\repo",
+        name: "repo",
+        kind: "git",
+        repoRoot: "C:\\demo\\repo",
+        repoName: "repo",
+        viewPrefix: "",
+        modules: [],
+      },
+      activeTask: {
+        taskId: "t1",
+        action: "checkout",
+        label: "切换分支 release-4.0.0.5",
+        progress: null,
+      },
+    });
+
+    const { rerender } = render(<StatusBar activeProjectStore={store} />);
+    expect(screen.getByTestId("statusbar-active-task")).toBeInTheDocument();
+    expect(screen.getByTestId("statusbar-progress-indeterminate")).toBeInTheDocument();
+    expect(screen.getByTestId("statusbar-task-label")).toHaveTextContent(
+      "正在执行：切换分支 release-4.0.0.5…",
+    );
+
+    act(() => {
+      store.getState().updateTaskProgress({
+        projectId: "p1",
+        taskId: "t1",
+        phase: "Updating files",
+        percent: 42,
+        line: "Updating files: 42% (20624/49107)",
+      });
+    });
+    rerender(<StatusBar activeProjectStore={store} />);
+    expect(screen.getByTestId("statusbar-progress-fill")).toHaveStyle({ width: "42%" });
+    expect(screen.getByTestId("statusbar-progress-percent")).toHaveTextContent("42%");
+    expect(screen.getByTestId("statusbar-task-label")).toHaveTextContent(
+      "Updating files: 42% (20624/49107)",
+    );
   });
 });

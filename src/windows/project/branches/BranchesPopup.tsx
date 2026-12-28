@@ -21,10 +21,9 @@ import type {
   BranchCompareResult,
   BranchItem,
   BranchesSnapshot,
-  CheckoutResult,
   DeleteBranchResult,
 } from "@/ipc/types";
-import type { ProjectStoreApi } from "@/stores/projectStoreFactory";
+import { getProjectStore, type ProjectStoreApi } from "@/stores/projectStoreFactory";
 import { type BranchesPopupAnchor, useWorkspaceStore } from "@/stores/workspaceStore";
 import { useNotifications } from "@/stores/notifications";
 
@@ -99,13 +98,6 @@ const BranchesPopupInner: React.FC<{
   const [checkoutRevModal, setCheckoutRevModal] = useState(false);
   const [checkoutRevInput, setCheckoutRevInput] = useState("");
 
-  const [smartCheckoutPrompt, setSmartCheckoutPrompt] = useState<{
-    target: string;
-    isRemote: boolean;
-    detach: boolean;
-    output: string;
-  } | null>(null);
-
   const [forceDeletePrompt, setForceDeletePrompt] = useState<DeleteBranchResult | null>(null);
   const [tagsModalOpen, setTagsModalOpen] = useState(false);
   const [newTagName, setNewTagName] = useState("");
@@ -134,7 +126,6 @@ const BranchesPopupInner: React.FC<{
     createModal ||
       renameModal ||
       checkoutRevModal ||
-      smartCheckoutPrompt ||
       forceDeletePrompt ||
       tagsModalOpen ||
       remotesModalOpen,
@@ -197,10 +188,7 @@ const BranchesPopupInner: React.FC<{
   useEffect(() => {
     const onKeyDownCapture = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (smartCheckoutPrompt) {
-        e.stopImmediatePropagation();
-        setSmartCheckoutPrompt(null);
-      } else if (forceDeletePrompt) {
+      if (forceDeletePrompt) {
         e.stopImmediatePropagation();
         setForceDeletePrompt(null);
       } else if (createModal) {
@@ -230,7 +218,6 @@ const BranchesPopupInner: React.FC<{
     window.addEventListener("keydown", onKeyDownCapture, true);
     return () => window.removeEventListener("keydown", onKeyDownCapture, true);
   }, [
-    smartCheckoutPrompt,
     forceDeletePrompt,
     createModal,
     renameModal,
@@ -505,31 +492,29 @@ const BranchesPopupInner: React.FC<{
       detach: boolean,
       mode: "normal" | "smart" | "force" = "normal",
     ) => {
+      if (store.getState().activeTask) {
+        useNotifications.getState().push("info", t("remote.taskBusy"));
+        return;
+      }
       try {
-        const res: CheckoutResult = await api.gitCheckout(projectId, target, {
+        const taskId = await api.gitCheckoutStart(projectId, target, {
           isRemote,
           detach,
           mode,
         });
-        if (!res.ok && res.conflictLocalChanges) {
-          setActiveSubmenuKey(null);
-          setSmartCheckoutPrompt({ target, isRemote, detach, output: res.output });
-          return;
-        }
-        setSmartCheckoutPrompt(null);
-        if (!detach) {
-          const localName =
-            isRemote && target.includes("/") ? target.split("/").slice(1).join("/") : target;
-          recordRecentBranch(localName);
-        }
-        useNotifications.getState().push("success", res.message, res.output || undefined);
+        store.getState().setActiveTask({
+          taskId,
+          action: "checkout",
+          label: t("remote.taskCheckout", { target }),
+          progress: null,
+        });
         onClose();
       } catch (err) {
         const appErr = parseAppError(err);
         useNotifications.getState().push("error", appErr.message, appErr.detail ?? undefined);
       }
     },
-    [projectId, recordRecentBranch, onClose],
+    [projectId, store, t, onClose],
   );
 
   const handleCreateBranch = async () => {
@@ -1465,73 +1450,6 @@ const BranchesPopupInner: React.FC<{
         </div>
       )}
 
-      {/* Smart Checkout Conflict Modal (F-BR-06) */}
-      {smartCheckoutPrompt && (
-        <div
-          className="hm-modal-backdrop"
-          style={{ zIndex: 2600 }}
-          onClick={() => setSmartCheckoutPrompt(null)}
-        >
-          <div className="hm-modal" style={{ width: 500 }} onClick={(e) => e.stopPropagation()}>
-            <div className="hm-modal-header">
-              <span>{t("branches.smartCheckoutTitle")}</span>
-            </div>
-            <div className="hm-modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ fontSize: 12.5 }}>{t("branches.smartCheckoutDesc")}</div>
-              <pre
-                style={{
-                  margin: 0,
-                  padding: 8,
-                  maxHeight: 160,
-                  overflow: "auto",
-                  fontSize: 11,
-                  fontFamily: "var(--font-mono)",
-                  background: "var(--bg-code)",
-                  border: "1px solid var(--border-subtle)",
-                  borderRadius: 4,
-                  whiteSpace: "pre-wrap",
-                }}
-              >
-                {smartCheckoutPrompt.output}
-              </pre>
-            </div>
-            <div className="hm-modal-footer">
-              <button type="button" className="hm-btn" onClick={() => setSmartCheckoutPrompt(null)}>
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                className="hm-btn hm-btn-danger"
-                onClick={() =>
-                  void handleCheckout(
-                    smartCheckoutPrompt.target,
-                    smartCheckoutPrompt.isRemote,
-                    smartCheckoutPrompt.detach,
-                    "force",
-                  )
-                }
-              >
-                {t("branches.forceCheckoutBtn")}
-              </button>
-              <button
-                type="button"
-                className="hm-btn hm-btn-primary"
-                onClick={() =>
-                  void handleCheckout(
-                    smartCheckoutPrompt.target,
-                    smartCheckoutPrompt.isRemote,
-                    smartCheckoutPrompt.detach,
-                    "smart",
-                  )
-                }
-              >
-                {t("branches.smartCheckoutBtn")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Force Delete Unmerged Branch Modal (F-BR-05) */}
       {forceDeletePrompt && (
         <div
@@ -1861,6 +1779,94 @@ const BranchesPopupInner: React.FC<{
       {/* Re-export BranchCompareModal trigger handled globally */}
       <span style={{ display: "none" }}>{String(Boolean(openDiffTab))}</span>
     </>
+  );
+};
+
+/** Global Smart Checkout Conflict Modal (F-BR-06), survives BranchesPopup closing */
+export const SmartCheckoutDialog: React.FC = () => {
+  const { t } = useTranslation();
+  const prompt = useWorkspaceStore((s) => s.smartCheckoutPrompt);
+  const setPrompt = useWorkspaceStore((s) => s.setSmartCheckoutPrompt);
+
+  if (!prompt) return null;
+
+  const triggerMode = async (mode: "smart" | "force") => {
+    const store = getProjectStore(prompt.projectId);
+    if (store?.getState().activeTask) {
+      useNotifications.getState().push("info", t("remote.taskBusy"));
+      return;
+    }
+    setPrompt(null);
+    try {
+      const taskId = await api.gitCheckoutStart(prompt.projectId, prompt.target, {
+        isRemote: prompt.isRemote,
+        detach: prompt.detach,
+        mode,
+      });
+      store?.getState().setActiveTask({
+        taskId,
+        action: "checkout",
+        label: t("remote.taskCheckout", { target: prompt.target }),
+        progress: null,
+      });
+    } catch (err) {
+      const appErr = parseAppError(err);
+      useNotifications
+        .getState()
+        .push("error", appErr.message, appErr.detail ?? undefined);
+    }
+  };
+
+  return (
+    <div
+      className="hm-modal-backdrop"
+      style={{ zIndex: 2600 }}
+      onClick={() => setPrompt(null)}
+    >
+      <div className="hm-modal" style={{ width: 500 }} onClick={(e) => e.stopPropagation()}>
+        <div className="hm-modal-header">
+          <span>{t("branches.smartCheckoutTitle")}</span>
+        </div>
+        <div className="hm-modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 12.5 }}>{t("branches.smartCheckoutDesc")}</div>
+          <pre
+            style={{
+              margin: 0,
+              padding: 8,
+              maxHeight: 160,
+              overflow: "auto",
+              fontSize: 11,
+              fontFamily: "var(--font-mono)",
+              background: "var(--bg-code)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 4,
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {prompt.output}
+          </pre>
+        </div>
+        <div className="hm-modal-footer">
+          <button type="button" className="hm-btn" onClick={() => setPrompt(null)}>
+            {t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            className="hm-btn hm-btn-danger"
+            onClick={() => void triggerMode("force")}
+          >
+            {t("branches.forceCheckoutBtn")}
+          </button>
+          <button
+            type="button"
+            className="hm-btn hm-btn-primary"
+            onClick={() => void triggerMode("smart")}
+          >
+            {t("branches.smartCheckoutBtn")}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 };
 

@@ -7,6 +7,7 @@ import {
   ArrowUp,
   ChevronDown,
   Copy,
+  Download,
   FilePenLine,
   FilePlus2,
   FileSearch,
@@ -17,21 +18,21 @@ import {
   GitBranchPlus,
   GitCommitHorizontal,
   History,
+  Loader2,
   Minus,
-  Moon,
   PanelLeft,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Search,
   Settings,
   Square,
-  Sun,
   X,
 } from "lucide-react";
 import { api, parseAppError } from "@/ipc/client";
 import { isFileRef, isProjectRef } from "@/ipc/types";
-import { normalizeTheme } from "@/theme/themeUtils";
 import { useAppConfigStore } from "@/stores/appConfigStore";
+import { useAppUpdateStore } from "@/stores/appUpdateStore";
 import type { ProjectStoreApi } from "@/stores/projectStoreFactory";
 import { useGitAvailable, useWorkspaceStore } from "@/stores/workspaceStore";
 import { useNotifications } from "@/stores/notifications";
@@ -203,7 +204,11 @@ const ActiveProjectGitBar: React.FC<{
           });
         }}
       >
-        <GitBranch size={13} color="var(--git-modified)" />
+        {activeTask?.action === "checkout" ? (
+          <Loader2 size={13} className="hm-spin" color="var(--accent)" />
+        ) : (
+          <GitBranch size={13} color="var(--git-modified)" />
+        )}
         <span>
           {status?.isDetached
             ? `${t("topbar.detachedHead")} ${status.branch}`
@@ -310,10 +315,18 @@ export const TitleBar: React.FC<Props> = ({ activeProjectStore }) => {
   const createTempFile = useWorkspaceStore((s) => s.createTempFile);
   const setFindFileOpen = useWorkspaceStore((s) => s.setFindFileOpen);
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
+  const flushAllWorkspaceState = useWorkspaceStore(
+    (s) => s.flushAllWorkspaceState,
+  );
 
-  const settings = useAppConfigStore((s) => s.settings);
-  const updateSettings = useAppConfigStore((s) => s.updateSettings);
   const gitAvailable = useGitAvailable();
+  const updatePhase = useAppUpdateStore((s) => s.phase);
+  const pendingUpdate = useAppUpdateStore((s) => s.pendingUpdate);
+  const updateDownloaded = useAppUpdateStore((s) => s.downloaded);
+  const updateProgress = useAppUpdateStore((s) => s.progress);
+  const updateErrorMsg = useAppUpdateStore((s) => s.errorMsg);
+  const downloadUpdate = useAppUpdateStore((s) => s.downloadUpdate);
+  const installAndRelaunch = useAppUpdateStore((s) => s.installAndRelaunch);
 
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -378,12 +391,15 @@ export const TitleBar: React.FC<Props> = ({ activeProjectStore }) => {
     setMaximized(await win.isMaximized());
   };
 
-  const themeMode = normalizeTheme(settings?.theme);
-  const toggleTheme = () => {
-    void updateSettings({ theme: themeMode === "light" ? "dark" : "light" });
-  };
-
   const isProjectActive = isProjectRef(workspace.active) && Boolean(activeProjectStore);
+  const showUpdateButton = Boolean(
+    pendingUpdate &&
+      (updatePhase === "available" ||
+        updatePhase === "downloading" ||
+        updatePhase === "ready" ||
+        updatePhase === "installing" ||
+        updatePhase === "error"),
+  );
 
   return (
     <div
@@ -678,18 +694,69 @@ export const TitleBar: React.FC<Props> = ({ activeProjectStore }) => {
         )}
       </div>
 
-      {/* Right: Theme Toggle + Settings + Window Controls */}
+      {/* Right: Update Prompt + Settings + Window Controls */}
       <div className="no-drag" style={{ display: "flex", alignItems: "center", gap: 3 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 3, marginRight: 6 }}>
-          <button
-            type="button"
-            className="hm-icon-btn"
-            style={{ width: 28, height: 28 }}
-            title={themeMode === "light" ? t("topbar.switchToDark") : t("topbar.switchToLight")}
-            onClick={toggleTheme}
-          >
-            {themeMode === "light" ? <Moon size={14} /> : <Sun size={14} />}
-          </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginRight: 6 }}>
+          {showUpdateButton && pendingUpdate && (
+            <button
+              type="button"
+              data-testid="topbar-update-btn"
+              className="hm-btn hm-btn-primary"
+              disabled={updatePhase === "downloading" || updatePhase === "installing"}
+              style={{
+                height: 26,
+                padding: "0 10px",
+                fontSize: 11.5,
+                gap: 5,
+                whiteSpace: "nowrap",
+              }}
+              title={
+                updatePhase === "ready" || (updatePhase === "error" && updateDownloaded)
+                  ? t("topbar.updateNowTitle", { version: pendingUpdate.version })
+                  : updatePhase === "error"
+                    ? t("topbar.updateRetryTitle", { message: updateErrorMsg ?? "" })
+                    : t("topbar.updateAvailableTitle", { version: pendingUpdate.version })
+              }
+              onClick={() => {
+                if (updatePhase === "ready" || (updatePhase === "error" && updateDownloaded)) {
+                  void installAndRelaunch(() => flushAllWorkspaceState());
+                } else {
+                  void downloadUpdate();
+                }
+              }}
+            >
+              {updatePhase === "downloading" ? (
+                <>
+                  <Loader2 size={12} className="hm-spin" />
+                  <span>
+                    {updateProgress !== null
+                      ? t("topbar.updateDownloadingProgress", { percent: updateProgress })
+                      : t("topbar.updateDownloading")}
+                  </span>
+                </>
+              ) : updatePhase === "installing" ? (
+                <>
+                  <Loader2 size={12} className="hm-spin" />
+                  <span>{t("topbar.updateInstalling")}</span>
+                </>
+              ) : updatePhase === "ready" || (updatePhase === "error" && updateDownloaded) ? (
+                <>
+                  <RotateCw size={12} />
+                  <span>{t("topbar.updateNow")}</span>
+                </>
+              ) : updatePhase === "error" ? (
+                <>
+                  <Download size={12} />
+                  <span>{t("topbar.updateRetryDownload")}</span>
+                </>
+              ) : (
+                <>
+                  <Download size={12} />
+                  <span>{t("topbar.updateAvailableBtn")}</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             className="hm-icon-btn"

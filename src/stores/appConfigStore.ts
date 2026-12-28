@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "@/ipc/client";
 import type { AppSettings, GitEnv } from "@/ipc/types";
-import { applyDocumentTheme } from "@/theme/themeUtils";
+import { applyDocumentTheme, applyDocumentUiFontSize } from "@/theme/themeUtils";
 import { useNotifications } from "./notifications";
 
 const GIT_DOWNLOAD_URL = "https://git-scm.com/download/win";
@@ -36,6 +36,7 @@ export const useAppConfigStore = create<AppConfigState>((set, get) => ({
 
   setSettingsDirect: (settings) => {
     applyDocumentTheme(settings.theme);
+    applyDocumentUiFontSize(settings.uiFontSize);
     set({ settings });
   },
 
@@ -45,6 +46,7 @@ export const useAppConfigStore = create<AppConfigState>((set, get) => ({
     const next = { ...cur, ...patch };
     const saved = await api.settingsUpdate(next);
     applyDocumentTheme(saved.theme);
+    applyDocumentUiFontSize(saved.uiFontSize);
     set({ settings: saved });
   },
 

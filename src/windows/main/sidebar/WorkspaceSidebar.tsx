@@ -6,10 +6,13 @@ import {
   ChevronDown,
   ChevronRight,
   FilePenLine,
+  Files,
   FileText,
   Folder,
   FolderOpen,
   GitBranch,
+  GripVertical,
+  Layers,
   Plus,
 } from "lucide-react";
 import { api } from "@/ipc/client";
@@ -51,6 +54,11 @@ interface DragState {
   overIndex: number;
 }
 
+interface SectionDragState {
+  dragging: "projects" | "files";
+  dropSide: "before" | "after" | null;
+}
+
 interface Props {
   activeProjectStore: ProjectStoreApi | null;
 }
@@ -61,6 +69,7 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
   const expandedProjectId = useWorkspaceStore((s) => s.expandedProjectId);
   const toggleProjectsCollapsed = useWorkspaceStore((s) => s.toggleProjectsCollapsed);
   const toggleFilesCollapsed = useWorkspaceStore((s) => s.toggleFilesCollapsed);
+  const setFilesFirst = useWorkspaceStore((s) => s.setFilesFirst);
   const toggleExpandedProject = useWorkspaceStore((s) => s.toggleExpandedProject);
   const activateEntry = useWorkspaceStore((s) => s.activateEntry);
   const pickFolder = useWorkspaceStore((s) => s.pickFolder);
@@ -93,10 +102,16 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
     target: { kind: "project"; entry: ProjectEntry } | { kind: "file"; entry: LooseFileEntry };
   } | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [sectionDrag, setSectionDrag] = useState<SectionDragState | null>(null);
 
   const projectRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const fileRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sectionRefs = useRef<Record<"projects" | "files", HTMLDivElement | null>>({
+    projects: null,
+    files: null,
+  });
   const dragJustFinishedRef = useRef(false);
+  const sectionDragJustFinishedRef = useRef(false);
 
   // Detect duplicate project names for parent-directory disambiguation (F-PRJ-14)
   const duplicateProjectNames = useMemo(() => {
@@ -112,13 +127,66 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
     return dups;
   }, [workspace.projects]);
 
-  const orderedEntries: EntryRef[] = useMemo(
-    () => [
-      ...workspace.projects.map((p): EntryRef => ({ project: p.id })),
-      ...workspace.files.map((f): EntryRef => ({ file: f.id })),
-    ],
-    [workspace.projects, workspace.files],
-  );
+  const orderedEntries: EntryRef[] = useMemo(() => {
+    const projectRefs = workspace.projects.map((p): EntryRef => ({ project: p.id }));
+    const fileRefs = workspace.files.map((f): EntryRef => ({ file: f.id }));
+    return workspace.filesFirst
+      ? [...fileRefs, ...projectRefs]
+      : [...projectRefs, ...fileRefs];
+  }, [workspace.projects, workspace.files, workspace.filesFirst]);
+
+  // Pointer-based drag-to-reorder between Projects and Files sections
+  const startSectionDrag = (
+    e: React.PointerEvent,
+    section: "projects" | "files",
+  ) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-section-action]")) return;
+
+    const startY = e.clientY;
+    const isTop = workspace.filesFirst ? section === "files" : section === "projects";
+    const otherSection: "projects" | "files" =
+      section === "projects" ? "files" : "projects";
+    let dragging = false;
+    let currentDropSide: "before" | "after" | null = null;
+
+    const computeDropSide = (clientY: number): "before" | "after" | null => {
+      const otherEl = sectionRefs.current[otherSection];
+      if (!otherEl) return null;
+      const rect = otherEl.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (isTop) {
+        return clientY > midY ? "after" : null;
+      }
+      return clientY < midY ? "before" : null;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging && Math.abs(ev.clientY - startY) < 5) return;
+      dragging = true;
+      currentDropSide = computeDropSide(ev.clientY);
+      setSectionDrag({ dragging: section, dropSide: currentDropSide });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (dragging) {
+        sectionDragJustFinishedRef.current = true;
+        setTimeout(() => {
+          sectionDragJustFinishedRef.current = false;
+        }, 60);
+        setSectionDrag(null);
+        if (currentDropSide !== null) {
+          setFilesFirst(!workspace.filesFirst);
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   // Pointer-based drag-to-reorder within a group (avoids WebView2 HTML5 drag conflict!)
   const startPointerDrag = (
@@ -410,438 +478,171 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
   const activeProjectId = isProjectRef(workspace.active) ? workspace.active.project : null;
   const activeFileId = isFileRef(workspace.active) ? workspace.active.file : null;
   const gitInstalled = Boolean(gitEnv?.available);
+  const anyProjectTreeExpanded = Boolean(
+    !workspace.projectsCollapsed &&
+      activeProjectId &&
+      expandedProjectId === activeProjectId &&
+      activeProjectStore &&
+      workspace.projects.some((p) => p.id === activeProjectId && !p.missing),
+  );
+  const sectionOrder: ("projects" | "files")[] = workspace.filesFirst
+    ? ["files", "projects"]
+    : ["projects", "files"];
 
-  return (
+  const renderProjectsSection = (isSecondSection: boolean) => (
     <div
-      tabIndex={0}
-      onKeyDown={handleSidebarKeyDown}
+      key="projects"
+      ref={(el) => {
+        sectionRefs.current.projects = el;
+      }}
+      data-testid="sidebar-section-projects"
       style={{
         display: "flex",
         flexDirection: "column",
-        height: "100%",
-        background: "transparent",
-        outline: "none",
+        flex: workspace.projectsCollapsed ? "0 0 auto" : "0 1 auto",
+        minHeight: workspace.projectsCollapsed ? undefined : 43,
+        marginTop: isSecondSection ? 8 : 2,
         overflow: "hidden",
       }}
     >
-      {/* Projects Group */}
       <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          flex: workspace.projectsCollapsed ? "0 0 auto" : "1 1 0%",
-          minHeight: 0,
-        }}
+        data-testid="sidebar-section-header-projects"
+        className={`hm-sidebar-sec-header is-projects${sectionDrag ? " is-grabbing" : ""}${sectionDrag?.dragging === "projects" ? " is-dragging" : ""}`}
+        onPointerDown={(e) => startSectionDrag(e, "projects")}
+        title={t("workspace.sectionDragHint")}
       >
-        <div
-          style={{
-            height: 32,
-            padding: "0 8px 0 10px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            background: "var(--bg-panel-header)",
-            borderBottom: "1px solid var(--border-subtle)",
-            flexShrink: 0,
+        <button
+          type="button"
+          className="hm-sidebar-sec-toggle"
+          onClick={() => {
+            if (sectionDragJustFinishedRef.current) return;
+            toggleProjectsCollapsed();
           }}
         >
-          <button
-            type="button"
-            className="hm-btn hm-btn-ghost"
-            style={{
-              height: 22,
-              padding: "0 4px",
-              fontSize: 11.5,
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-            }}
-            onClick={toggleProjectsCollapsed}
-          >
-            {workspace.projectsCollapsed ? (
-              <ChevronRight size={13} />
-            ) : (
-              <ChevronDown size={13} />
-            )}
-            <span>{t("workspace.projectsGroup")}</span>
-            <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>
-              {workspace.projects.length}
-            </span>
-          </button>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-            {gitInstalled && (
-              <button
-                type="button"
-                className="hm-icon-btn"
-                style={{ width: 22, height: 22 }}
-                title={t("remoteExtra.cloneBtn")}
-                onClick={() => setCloneDialogOpen(true)}
-              >
-                <GitBranch size={12} />
-              </button>
-            )}
+          <GripVertical size={12} className="hm-sidebar-sec-grip" />
+          {workspace.projectsCollapsed ? (
+            <ChevronRight size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+          ) : (
+            <ChevronDown size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+          )}
+          <Layers size={13.5} style={{ flexShrink: 0 }} />
+          <span>{t("workspace.projectsGroup")}</span>
+          <span className="hm-sidebar-sec-count">{workspace.projects.length}</span>
+        </button>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 1 }}>
+          {gitInstalled && (
             <button
               type="button"
-              className="hm-icon-btn"
-              style={{ width: 22, height: 22 }}
-              title={t("workspace.addProject")}
-              onClick={() => void pickFolder()}
+              data-section-action="clone"
+              className="hm-sidebar-sec-btn"
+              title={t("remoteExtra.cloneBtn")}
+              onClick={() => setCloneDialogOpen(true)}
             >
-              <Plus size={14} />
+              <GitBranch size={13} />
             </button>
-          </div>
-        </div>
-
-        {!workspace.projectsCollapsed && (
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              display: "flex",
-              flexDirection: "column",
-              overflow: "auto",
-            }}
+          )}
+          <button
+            type="button"
+            data-section-action="add-project"
+            className="hm-sidebar-sec-btn"
+            title={t("workspace.addProject")}
+            onClick={() => void pickFolder()}
           >
-            {workspace.projects.length === 0 ? (
-              <div
-                style={{
-                  padding: "14px 12px",
-                  fontSize: 11.5,
-                  color: "var(--text-muted)",
-                }}
-              >
-                {t("workspace.noProjects")}
-              </div>
-            ) : (
-              workspace.projects.map((p, idx) => {
-                const isActive = activeProjectId === p.id;
-                const isExpanded = isActive && expandedProjectId === p.id && !p.missing;
-                const isFocused =
-                  isProjectRef(focusedEntry) && focusedEntry.project === p.id;
-                const isDirty = dirtyProjects.has(p.id);
-                const showGitMeta = gitInstalled && p.kind === "git" && !p.missing;
-                const showParentDup = duplicateProjectNames.has(p.name.toLowerCase());
-                const parentHint = showParentDup ? parentDirName(p.path) : "";
-                const showDropBefore =
-                  dragState?.group === "projects" && dragState.overIndex === idx;
-                const showDropAfter =
-                  dragState?.group === "projects" &&
-                  idx === workspace.projects.length - 1 &&
-                  dragState.overIndex === workspace.projects.length;
-
-                return (
-                  <React.Fragment key={p.id}>
-                    {showDropBefore && (
-                      <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
-                    )}
-                    <div
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        flex: isExpanded ? "1 1 auto" : "0 0 auto",
-                        minHeight: isExpanded ? 160 : undefined,
-                      }}
-                    >
-                      <div
-                        ref={(el) => {
-                          if (el) projectRowRefs.current.set(p.id, el);
-                          else projectRowRefs.current.delete(p.id);
-                        }}
-                        data-testid={`sidebar-project-${p.id}`}
-                        onPointerDown={(e) => startPointerDrag(e, "projects", p.id)}
-                        onClick={() => {
-                          if (dragJustFinishedRef.current) return;
-                          setFocusedEntry({ project: p.id });
-                          if (isActive && !p.missing) {
-                            toggleExpandedProject(p.id);
-                          } else {
-                            void activateEntry({ project: p.id }, { forceExpand: true });
-                          }
-                        }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          setFocusedEntry({ project: p.id });
-                          setCtxMenu({
-                            x: e.clientX,
-                            y: e.clientY,
-                            target: { kind: "project", entry: p },
-                          });
-                        }}
-                        title={p.missing ? `${p.path}（${t("workspace.pathMissing")}）` : p.path}
-                        style={{
-                          height: 32,
-                          margin: "2px 6px",
-                          padding: "0 8px 0 6px",
-                          borderRadius: "var(--radius-control)",
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 5,
-                          cursor: "pointer",
-                          flexShrink: 0,
-                          position: isExpanded ? "sticky" : "relative",
-                          top: isExpanded ? 2 : undefined,
-                          zIndex: isExpanded ? 2 : undefined,
-                          background: isActive
-                            ? "var(--bg-selection)"
-                            : isFocused
-                              ? "var(--bg-hover)"
-                              : "transparent",
-                          border: isActive
-                            ? "1px solid var(--info-border)"
-                            : "1px solid transparent",
-                          opacity:
-                            dragState?.draggingId === p.id
-                              ? 0.45
-                              : p.missing
-                                ? 0.55
-                                : 1,
-                          transition: "background 0.14s ease, border-color 0.14s ease",
-                        }}
-                        onMouseEnter={(e) => {
-                          if (!isActive) e.currentTarget.style.background = "var(--bg-hover)";
-                        }}
-                        onMouseLeave={(e) => {
-                          if (!isActive) {
-                            e.currentTarget.style.background = isFocused
-                              ? "var(--bg-hover)"
-                              : "transparent";
-                          }
-                        }}
-                      >
-                        <span
-                          style={{
-                            width: 14,
-                            display: "inline-flex",
-                            justifyContent: "center",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {p.missing ? null : isExpanded ? (
-                            <ChevronDown size={13} color="var(--text-secondary)" />
-                          ) : (
-                            <ChevronRight size={13} color="var(--text-secondary)" />
-                          )}
-                        </span>
-
-                        {p.missing ? (
-                          <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
-                        ) : showGitMeta ? (
-                          <GitBranch size={13} color="var(--git-modified)" style={{ flexShrink: 0 }} />
-                        ) : (
-                          <Folder size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-                        )}
-
-                        <span
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: isActive ? 600 : 500,
-                            color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {p.name}
-                        </span>
-
-                        {parentHint && (
-                          <span
-                            style={{
-                              fontSize: 11,
-                              color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              flexShrink: 1,
-                            }}
-                          >
-                            {parentHint}
-                          </span>
-                        )}
-
-                        <span style={{ flex: 1 }} />
-
-                        {p.missing && (
-                          <span
-                            style={{
-                              fontSize: 10.5,
-                              color: "var(--warning)",
-                              flexShrink: 0,
-                            }}
-                          >
-                            {t("workspace.pathMissing")}
-                          </span>
-                        )}
-
-                        {isDirty && (
-                          <span
-                            title="包含未保存的文件"
-                            style={{
-                              color: "var(--accent)",
-                              fontSize: 12,
-                              lineHeight: 1,
-                              flexShrink: 0,
-                            }}
-                          >
-                            ●
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Accordion Embedded Project Tree (only for the single expanded active project) */}
-                      {isExpanded && activeProjectStore && (
-                        <ProjectTree
-                          store={activeProjectStore}
-                          gitAvailable={gitAvailable}
-                        />
-                      )}
-                    </div>
-                    {showDropAfter && (
-                      <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
-                    )}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </div>
-        )}
+            <Plus size={14} strokeWidth={2.2} />
+          </button>
+        </div>
       </div>
 
-      {/* Loose Files Group */}
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          borderTop: "1px solid var(--border-subtle)",
-          maxHeight: workspace.projectsCollapsed ? "100%" : "40%",
-          flex: workspace.projectsCollapsed && !workspace.filesCollapsed ? "1 1 0%" : "0 1 auto",
-          minHeight: 28,
-        }}
-      >
+      {!workspace.projectsCollapsed && (
         <div
           style={{
-            height: 32,
-            padding: "0 8px 0 10px",
+            flex: "0 1 auto",
+            minHeight: 0,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            background: "var(--bg-panel-header)",
-            borderBottom: workspace.filesCollapsed ? "none" : "1px solid var(--border-subtle)",
-            flexShrink: 0,
+            flexDirection: "column",
+            overflow: "auto",
           }}
         >
-          <button
-            type="button"
-            className="hm-btn hm-btn-ghost"
-            style={{
-              height: 22,
-              padding: "0 4px",
-              fontSize: 11.5,
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-            }}
-            onClick={toggleFilesCollapsed}
-          >
-            {workspace.filesCollapsed ? (
-              <ChevronRight size={13} />
-            ) : (
-              <ChevronDown size={13} />
-            )}
-            <span>{t("workspace.filesGroup")}</span>
-            <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>
-              {workspace.files.length}
-            </span>
-          </button>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-            <button
-              type="button"
-              data-testid="open-loose-file-btn"
-              className="hm-icon-btn"
-              style={{ width: 22, height: 22 }}
-              title={t("workspace.addFile")}
-              onClick={() => void pickFiles()}
+          {workspace.projects.length === 0 ? (
+            <div
+              style={{
+                padding: "14px 12px",
+                fontSize: "var(--font-size-ui-sm)",
+                color: "var(--text-muted)",
+              }}
             >
-              <FolderOpen size={12} />
-            </button>
-            <button
-              type="button"
-              data-testid="create-temp-file-btn"
-              className="hm-icon-btn"
-              style={{ width: 22, height: 22 }}
-              title={t("workspace.newTempFile")}
-              onClick={() => void createTempFile()}
-            >
-              <Plus size={14} />
-            </button>
-          </div>
-        </div>
+              {t("workspace.noProjects")}
+            </div>
+          ) : (
+            workspace.projects.map((p, idx) => {
+              const isActive = activeProjectId === p.id;
+              const isExpanded = isActive && expandedProjectId === p.id && !p.missing;
+              const isFocused =
+                isProjectRef(focusedEntry) && focusedEntry.project === p.id;
+              const isDirty = dirtyProjects.has(p.id);
+              const showGitMeta = gitInstalled && p.kind === "git" && !p.missing;
+              const showParentDup = duplicateProjectNames.has(p.name.toLowerCase());
+              const parentHint = showParentDup ? parentDirName(p.path) : "";
+              const showDropBefore =
+                dragState?.group === "projects" && dragState.overIndex === idx;
+              const showDropAfter =
+                dragState?.group === "projects" &&
+                idx === workspace.projects.length - 1 &&
+                dragState.overIndex === workspace.projects.length;
 
-        {!workspace.filesCollapsed && (
-          <div style={{ overflow: "auto", flex: 1 }}>
-            {workspace.files.length === 0 ? (
-              <div
-                style={{
-                  padding: "10px 12px",
-                  fontSize: 11.5,
-                  color: "var(--text-muted)",
-                }}
-              >
-                {t("workspace.noFiles")}
-              </div>
-            ) : (
-              workspace.files.map((f, idx) => {
-                const isActive = activeFileId === f.id;
-                const isFocused = isFileRef(focusedEntry) && focusedEntry.file === f.id;
-                const isDirty = dirtyFiles.has(f.id);
-                const dirHint = parentDirPath(f.path);
-                const showDropBefore =
-                  dragState?.group === "files" && dragState.overIndex === idx;
-                const showDropAfter =
-                  dragState?.group === "files" &&
-                  idx === workspace.files.length - 1 &&
-                  dragState.overIndex === workspace.files.length;
-
-                return (
-                  <React.Fragment key={f.id}>
-                    {showDropBefore && (
-                      <div style={{ height: 2, background: "var(--accent)" }} />
-                    )}
+              return (
+                <React.Fragment key={p.id}>
+                  {showDropBefore && (
+                    <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
+                  )}
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      flex: isExpanded ? "0 1 auto" : "0 0 auto",
+                      minHeight: isExpanded ? 0 : undefined,
+                      overflow: isExpanded ? "hidden" : undefined,
+                    }}
+                  >
                     <div
                       ref={(el) => {
-                        if (el) fileRowRefs.current.set(f.id, el);
-                        else fileRowRefs.current.delete(f.id);
+                        if (el) projectRowRefs.current.set(p.id, el);
+                        else projectRowRefs.current.delete(p.id);
                       }}
-                      data-testid={`sidebar-file-${f.id}`}
-                      onPointerDown={(e) => startPointerDrag(e, "files", f.id)}
+                      data-testid={`sidebar-project-${p.id}`}
+                      onPointerDown={(e) => startPointerDrag(e, "projects", p.id)}
                       onClick={() => {
                         if (dragJustFinishedRef.current) return;
-                        setFocusedEntry({ file: f.id });
-                        void activateEntry({ file: f.id });
+                        setFocusedEntry({ project: p.id });
+                        if (isActive && !p.missing) {
+                          toggleExpandedProject(p.id);
+                        } else {
+                          void activateEntry({ project: p.id }, { forceExpand: true });
+                        }
                       }}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setFocusedEntry({ file: f.id });
+                        setFocusedEntry({ project: p.id });
                         setCtxMenu({
                           x: e.clientX,
                           y: e.clientY,
-                          target: { kind: "file", entry: f },
+                          target: { kind: "project", entry: p },
                         });
                       }}
-                      title={
-                        f.temporary
-                          ? `${f.name}（${t("workspace.tempFileLabel")}）`
-                          : f.missing
-                            ? `${f.path}（${t("workspace.pathMissing")}）`
-                            : f.path
-                      }
+                      title={p.missing ? `${p.path}（${t("workspace.pathMissing")}）` : p.path}
                       style={{
-                        height: 30,
+                        height: "var(--sidebar-project-row-height)",
                         margin: "2px 6px",
-                        padding: "0 8px 0 10px",
+                        padding: "0 8px 0 6px",
                         borderRadius: "var(--radius-control)",
                         display: "flex",
                         alignItems: "center",
-                        gap: 6,
+                        gap: 5,
                         cursor: "pointer",
+                        flexShrink: 0,
+                        position: isExpanded ? "sticky" : "relative",
+                        top: isExpanded ? 2 : undefined,
+                        zIndex: isExpanded ? 2 : undefined,
                         background: isActive
                           ? "var(--bg-selection)"
                           : isFocused
@@ -851,9 +652,9 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                           ? "1px solid var(--info-border)"
                           : "1px solid transparent",
                         opacity:
-                          dragState?.draggingId === f.id
+                          dragState?.draggingId === p.id
                             ? 0.45
-                            : f.missing
+                            : p.missing
                               ? 0.55
                               : 1,
                         transition: "background 0.14s ease, border-color 0.14s ease",
@@ -869,52 +670,77 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                         }
                       }}
                     >
-                      {f.missing ? (
+                      <span
+                        style={{
+                          width: 14,
+                          display: "inline-flex",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {p.missing ? null : isExpanded ? (
+                          <ChevronDown size={13} color="var(--text-secondary)" />
+                        ) : (
+                          <ChevronRight size={13} color="var(--text-secondary)" />
+                        )}
+                      </span>
+
+                      {p.missing ? (
                         <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
-                      ) : f.temporary ? (
-                        <FilePenLine size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+                      ) : showGitMeta ? (
+                        <GitBranch size={13} color="var(--git-modified)" style={{ flexShrink: 0 }} />
                       ) : (
-                        <FileText size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                        <Folder size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
                       )}
 
                       <span
                         style={{
-                          fontSize: 12.5,
-                          fontWeight: isActive ? 600 : 400,
+                          fontSize: "var(--font-size-ui)",
+                          fontWeight: isActive ? 600 : 500,
                           color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
-                          whiteSpace: "nowrap",
-                          flexShrink: 0,
-                          maxWidth: "55%",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
                         }}
                       >
-                        {f.name}
+                        {p.name}
                       </span>
 
-                      <span
-                        style={{
-                          fontSize: 11,
-                          color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          flex: 1,
-                        }}
-                      >
-                        {f.temporary
-                          ? t("workspace.tempFileLabel")
-                          : f.missing
-                            ? t("workspace.pathMissing")
-                            : dirHint}
-                      </span>
+                      {parentHint && (
+                        <span
+                          style={{
+                            fontSize: "var(--font-size-ui-xs)",
+                            color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            flexShrink: 1,
+                          }}
+                        >
+                          {parentHint}
+                        </span>
+                      )}
+
+                      <span style={{ flex: 1 }} />
+
+                      {p.missing && (
+                        <span
+                          style={{
+                            fontSize: "var(--font-size-ui-xs)",
+                            color: "var(--warning)",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {t("workspace.pathMissing")}
+                        </span>
+                      )}
 
                       {isDirty && (
                         <span
-                          title="未保存的修改"
+                          title="包含未保存的文件"
                           style={{
                             color: "var(--accent)",
-                            fontSize: 12,
+                            fontSize: "var(--font-size-ui-sm)",
                             lineHeight: 1,
                             flexShrink: 0,
                           }}
@@ -923,16 +749,285 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                         </span>
                       )}
                     </div>
-                    {showDropAfter && (
-                      <div style={{ height: 2, background: "var(--accent)" }} />
+
+                    {/* Accordion Embedded Project Tree (only for the single expanded active project) */}
+                    {isExpanded && activeProjectStore && (
+                      <ProjectTree
+                        store={activeProjectStore}
+                        gitAvailable={gitAvailable}
+                      />
                     )}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </div>
-        )}
+                  </div>
+                  {showDropAfter && (
+                    <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
+                  )}
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderFilesSection = (isSecondSection: boolean) => (
+    <div
+      key="files"
+      ref={(el) => {
+        sectionRefs.current.files = el;
+      }}
+      data-testid="sidebar-section-files"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        flex: workspace.filesCollapsed
+          ? "0 0 auto"
+          : anyProjectTreeExpanded
+            ? "0 0 auto"
+            : "0 1 auto",
+        maxHeight:
+          workspace.filesCollapsed || workspace.projectsCollapsed
+            ? "100%"
+            : anyProjectTreeExpanded
+              ? "40%"
+              : undefined,
+        minHeight: workspace.filesCollapsed ? undefined : 43,
+        marginTop: isSecondSection ? 8 : 2,
+        overflow: "hidden",
+      }}
+    >
+      <div
+        data-testid="sidebar-section-header-files"
+        className={`hm-sidebar-sec-header is-files${sectionDrag ? " is-grabbing" : ""}${sectionDrag?.dragging === "files" ? " is-dragging" : ""}`}
+        onPointerDown={(e) => startSectionDrag(e, "files")}
+        title={t("workspace.sectionDragHint")}
+      >
+        <button
+          type="button"
+          className="hm-sidebar-sec-toggle"
+          onClick={() => {
+            if (sectionDragJustFinishedRef.current) return;
+            toggleFilesCollapsed();
+          }}
+        >
+          <GripVertical size={12} className="hm-sidebar-sec-grip" />
+          {workspace.filesCollapsed ? (
+            <ChevronRight size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+          ) : (
+            <ChevronDown size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+          )}
+          <Files size={13.5} style={{ flexShrink: 0 }} />
+          <span>{t("workspace.filesGroup")}</span>
+          <span className="hm-sidebar-sec-count">{workspace.files.length}</span>
+        </button>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 1 }}>
+          <button
+            type="button"
+            data-section-action="open-file"
+            data-testid="open-loose-file-btn"
+            className="hm-sidebar-sec-btn"
+            title={t("workspace.addFile")}
+            onClick={() => void pickFiles()}
+          >
+            <FolderOpen size={12.5} />
+          </button>
+          <button
+            type="button"
+            data-section-action="new-temp-file"
+            data-testid="create-temp-file-btn"
+            className="hm-sidebar-sec-btn"
+            title={t("workspace.newTempFile")}
+            onClick={() => void createTempFile()}
+          >
+            <Plus size={14} strokeWidth={2.2} />
+          </button>
+        </div>
       </div>
+
+      {!workspace.filesCollapsed && (
+        <div style={{ overflow: "auto", flex: "0 1 auto", minHeight: 0 }}>
+          {workspace.files.length === 0 ? (
+            <div
+              style={{
+                padding: "10px 12px",
+                fontSize: "var(--font-size-ui-sm)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {t("workspace.noFiles")}
+            </div>
+          ) : (
+            workspace.files.map((f, idx) => {
+              const isActive = activeFileId === f.id;
+              const isFocused = isFileRef(focusedEntry) && focusedEntry.file === f.id;
+              const isDirty = dirtyFiles.has(f.id);
+              const dirHint = parentDirPath(f.path);
+              const showDropBefore =
+                dragState?.group === "files" && dragState.overIndex === idx;
+              const showDropAfter =
+                dragState?.group === "files" &&
+                idx === workspace.files.length - 1 &&
+                dragState.overIndex === workspace.files.length;
+
+              return (
+                <React.Fragment key={f.id}>
+                  {showDropBefore && (
+                    <div style={{ height: 2, background: "var(--accent)" }} />
+                  )}
+                  <div
+                    ref={(el) => {
+                      if (el) fileRowRefs.current.set(f.id, el);
+                      else fileRowRefs.current.delete(f.id);
+                    }}
+                    data-testid={`sidebar-file-${f.id}`}
+                    onPointerDown={(e) => startPointerDrag(e, "files", f.id)}
+                    onClick={() => {
+                      if (dragJustFinishedRef.current) return;
+                      setFocusedEntry({ file: f.id });
+                      void activateEntry({ file: f.id });
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setFocusedEntry({ file: f.id });
+                      setCtxMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        target: { kind: "file", entry: f },
+                      });
+                    }}
+                    title={
+                      f.temporary
+                        ? `${f.name}（${t("workspace.tempFileLabel")}）`
+                        : f.missing
+                          ? `${f.path}（${t("workspace.pathMissing")}）`
+                          : f.path
+                    }
+                    style={{
+                      height: "var(--sidebar-file-row-height)",
+                      margin: "2px 6px",
+                      padding: "0 8px 0 10px",
+                      borderRadius: "var(--radius-control)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      cursor: "pointer",
+                      background: isActive
+                        ? "var(--bg-selection)"
+                        : isFocused
+                          ? "var(--bg-hover)"
+                          : "transparent",
+                      border: isActive
+                        ? "1px solid var(--info-border)"
+                        : "1px solid transparent",
+                      opacity:
+                        dragState?.draggingId === f.id
+                          ? 0.45
+                          : f.missing
+                            ? 0.55
+                            : 1,
+                      transition: "background 0.14s ease, border-color 0.14s ease",
+                    }}
+                    onMouseEnter={(e) => {
+                      if (!isActive) e.currentTarget.style.background = "var(--bg-hover)";
+                    }}
+                    onMouseLeave={(e) => {
+                      if (!isActive) {
+                        e.currentTarget.style.background = isFocused
+                          ? "var(--bg-hover)"
+                          : "transparent";
+                      }
+                    }}
+                  >
+                    {f.missing ? (
+                      <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
+                    ) : f.temporary ? (
+                      <FilePenLine size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+                    ) : (
+                      <FileText size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                    )}
+
+                    <span
+                      style={{
+                        fontSize: "var(--font-size-ui)",
+                        fontWeight: isActive ? 600 : 400,
+                        color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                        maxWidth: "55%",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {f.name}
+                    </span>
+
+                    <span
+                      style={{
+                        fontSize: "var(--font-size-ui-xs)",
+                        color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        flex: 1,
+                      }}
+                    >
+                      {f.temporary
+                        ? t("workspace.tempFileLabel")
+                        : f.missing
+                          ? t("workspace.pathMissing")
+                          : dirHint}
+                    </span>
+
+                    {isDirty && (
+                      <span
+                        title="未保存的修改"
+                        style={{
+                          color: "var(--accent)",
+                          fontSize: 12,
+                          lineHeight: 1,
+                          flexShrink: 0,
+                        }}
+                      >
+                        ●
+                      </span>
+                    )}
+                  </div>
+                  {showDropAfter && (
+                    <div style={{ height: 2, background: "var(--accent)" }} />
+                  )}
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      tabIndex={0}
+      onKeyDown={handleSidebarKeyDown}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        background: "transparent",
+        outline: "none",
+        overflow: "hidden",
+      }}
+    >
+      {sectionDrag?.dropSide === "before" && (
+        <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
+      )}
+      {sectionOrder.map((sec, idx) =>
+        sec === "projects"
+          ? renderProjectsSection(idx === 1)
+          : renderFilesSection(idx === 1),
+      )}
+      {sectionDrag?.dropSide === "after" && (
+        <div style={{ height: 2, background: "var(--accent)", flexShrink: 0 }} />
+      )}
 
       {ctxMenu && (
         <ContextMenu

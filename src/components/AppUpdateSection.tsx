@@ -1,81 +1,33 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { getVersion } from "@tauri-apps/api/app";
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { Download, RefreshCw, RotateCw } from "lucide-react";
-
-type UpdatePhase =
-  | "idle"
-  | "checking"
-  | "upToDate"
-  | "available"
-  | "downloading"
-  | "ready"
-  | "error";
+import { Download, Loader2, RefreshCw, RotateCw } from "lucide-react";
+import { useAppUpdateStore } from "@/stores/appUpdateStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 export const AppUpdateSection: React.FC = () => {
   const { t } = useTranslation();
-  const [currentVersion, setCurrentVersion] = useState<string>("—");
-  const [phase, setPhase] = useState<UpdatePhase>("idle");
-  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const currentVersion = useAppUpdateStore((s) => s.currentVersion);
+  const phase = useAppUpdateStore((s) => s.phase);
+  const pendingUpdate = useAppUpdateStore((s) => s.pendingUpdate);
+  const downloaded = useAppUpdateStore((s) => s.downloaded);
+  const progress = useAppUpdateStore((s) => s.progress);
+  const errorMsg = useAppUpdateStore((s) => s.errorMsg);
+  const loadCurrentVersion = useAppUpdateStore((s) => s.loadCurrentVersion);
+  const checkForUpdates = useAppUpdateStore((s) => s.checkForUpdates);
+  const downloadUpdate = useAppUpdateStore((s) => s.downloadUpdate);
+  const installAndRelaunch = useAppUpdateStore((s) => s.installAndRelaunch);
+  const flushAllWorkspaceState = useWorkspaceStore(
+    (s) => s.flushAllWorkspaceState,
+  );
 
   useEffect(() => {
-    void getVersion()
-      .then(setCurrentVersion)
-      .catch(() => {});
-  }, []);
-
-  const handleCheck = async () => {
-    setPhase("checking");
-    setErrorMsg(null);
-    setProgress(null);
-    try {
-      const update = await check();
-      if (update) {
-        setPendingUpdate(update);
-        setPhase("available");
-      } else {
-        setPendingUpdate(null);
-        setPhase("upToDate");
-      }
-    } catch (err) {
-      setPhase("error");
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+    if (currentVersion === "—") {
+      void loadCurrentVersion();
     }
-  };
+  }, [currentVersion, loadCurrentVersion]);
 
-  const handleInstall = async () => {
-    if (!pendingUpdate) return;
-    setPhase("downloading");
-    setErrorMsg(null);
-    setProgress(0);
-    let totalBytes = 0;
-    let downloadedBytes = 0;
-
-    try {
-      await pendingUpdate.downloadAndInstall((event) => {
-        if (event.event === "Started") {
-          totalBytes = event.data.contentLength ?? 0;
-          downloadedBytes = 0;
-          setProgress(totalBytes > 0 ? 0 : null);
-        } else if (event.event === "Progress") {
-          downloadedBytes += event.data.chunkLength;
-          if (totalBytes > 0) {
-            setProgress(Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)));
-          }
-        } else if (event.event === "Finished") {
-          setProgress(100);
-        }
-      });
-      setPhase("ready");
-      await relaunch();
-    } catch (err) {
-      setPhase("error");
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
+  const handleInstall = () => {
+    void installAndRelaunch(() => flushAllWorkspaceState());
   };
 
   return (
@@ -106,32 +58,52 @@ export const AppUpdateSection: React.FC = () => {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {phase === "available" && pendingUpdate ? (
+          {phase === "ready" || (phase === "error" && downloaded && pendingUpdate) ? (
             <button
               type="button"
               className="hm-btn hm-btn-primary"
-              onClick={() => void handleInstall()}
+              onClick={handleInstall}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <RotateCw size={13} />
+              <span>{t("settings.updateNow")}</span>
+            </button>
+          ) : phase === "installing" ? (
+            <button
+              type="button"
+              className="hm-btn hm-btn-primary"
+              disabled
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <Loader2 size={13} className="hm-spin" />
+              <span>{t("settings.installingUpdate")}</span>
+            </button>
+          ) : phase === "available" && pendingUpdate ? (
+            <button
+              type="button"
+              className="hm-btn hm-btn-primary"
+              onClick={() => void downloadUpdate()}
               style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
             >
               <Download size={13} />
               <span>{t("settings.installUpdate", { version: pendingUpdate.version })}</span>
             </button>
-          ) : phase === "ready" ? (
+          ) : phase === "error" && pendingUpdate && !downloaded ? (
             <button
               type="button"
               className="hm-btn hm-btn-primary"
-              onClick={() => void relaunch()}
+              onClick={() => void downloadUpdate()}
               style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
             >
-              <RotateCw size={13} />
-              <span>{t("settings.relaunchNow")}</span>
+              <Download size={13} />
+              <span>{t("settings.retryDownload")}</span>
             </button>
           ) : (
             <button
               type="button"
               className="hm-btn"
               disabled={phase === "checking" || phase === "downloading"}
-              onClick={() => void handleCheck()}
+              onClick={() => void checkForUpdates({ silent: false })}
               style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
             >
               <RefreshCw
@@ -158,7 +130,13 @@ export const AppUpdateSection: React.FC = () => {
         </span>
       )}
 
-      {phase === "available" && pendingUpdate?.body && (
+      {phase === "ready" && pendingUpdate && (
+        <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+          {t("settings.updateDownloadedReady", { version: pendingUpdate.version })}
+        </span>
+      )}
+
+      {(phase === "available" || phase === "ready") && pendingUpdate?.body && (
         <div
           style={{
             fontSize: 12,

@@ -2,14 +2,24 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./i18n";
 import "./theme/darcula.css";
-import { applyDocumentTheme, getInitialTheme } from "./theme/themeUtils";
+import {
+  applyDocumentTheme,
+  applyDocumentUiFontSize,
+  getInitialTheme,
+  getInitialUiFontSize,
+} from "./theme/themeUtils";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { installNativeContextMenuGuard } from "./components/nativeContextMenu";
 import { useNotifications } from "./stores/notifications";
 import { MainWindow } from "./windows/main/MainWindow";
 import { StandaloneDiffWindow } from "./windows/diff/StandaloneDiffWindow";
 
-// Apply cached/default theme synchronously before first paint (defaults to "light")
+// Apply cached/default theme and UI font size synchronously before first paint (defaults to "light", 13px)
 applyDocumentTheme(getInitialTheme());
+applyDocumentUiFontSize(getInitialUiFontSize());
+
+// Hide WebView2's default browser context menu (Save As, Print, More Tools) outside editable inputs
+installNativeContextMenuGuard();
 
 // Capture unexpected runtime errors/rejections so they are surfaced cleanly instead of failing silently
 window.addEventListener("error", (ev) => {
