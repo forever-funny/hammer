@@ -126,16 +126,25 @@ export const IdeaDiffViewer: React.FC<Props> = ({
       try {
         const leftPath = tab.origPath || tab.relPath;
         const leftPromise =
-          tab.isUntracked || !tab.leftRev
+          tab.leftTextOverride !== undefined
             ? Promise.resolve({
                 rev: tab.leftRev || "",
                 relPath: leftPath,
-                exists: false,
-                text: "",
+                exists: true,
+                text: tab.leftTextOverride,
                 encoding: "UTF-8",
                 eol: "LF",
               })
-            : api.gitFileContent(projectId, tab.leftRev, leftPath);
+            : tab.isUntracked || !tab.leftRev
+              ? Promise.resolve({
+                  rev: tab.leftRev || "",
+                  relPath: leftPath,
+                  exists: false,
+                  text: "",
+                  encoding: "UTF-8",
+                  eol: "LF",
+                })
+              : api.gitFileContent(projectId, tab.leftRev, leftPath);
 
         if (tab.rightTextOverride !== undefined) {
           const leftRes = await leftPromise;
@@ -226,6 +235,7 @@ export const IdeaDiffViewer: React.FC<Props> = ({
     tab.relPath,
     tab.origPath,
     tab.leftRev,
+    tab.leftTextOverride,
     tab.rightRev,
     tab.rightTextOverride,
     tab.isUntracked,
@@ -1072,9 +1082,11 @@ export const IdeaDiffViewer: React.FC<Props> = ({
           >
             <div style={{ flex: 1, padding: "0 12px", display: "flex", alignItems: "center", gap: 6 }}>
               <span>
-                {tab.leftRev === "HEAD" && status?.headOid
-                  ? `HEAD (${status.headOid.slice(0, 7)})`
-                  : tab.leftRev || "（空）"}
+                {tab.leftLabelOverride
+                  ? tab.leftLabelOverride
+                  : tab.leftRev === "HEAD" && status?.headOid
+                    ? `HEAD (${status.headOid.slice(0, 7)})`
+                    : tab.leftRev || "（空）"}
               </span>
               {!leftExists && <span style={{ color: "var(--text-muted)" }}>{t("diff.newFileHead")}</span>}
             </div>

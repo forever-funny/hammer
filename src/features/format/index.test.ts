@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   detectUnformatted,
   formatDocument,
+  formatSelectionSnippet,
   minifyDocument,
+  minifySelectionSnippet,
   sniffContentFormat,
+  sniffSnippetFormat,
+  urlDecodeText,
+  urlEncodeText,
   validateSyntax,
 } from "./index";
 
@@ -52,5 +57,65 @@ describe("formatting, sniffing & unformatted detection (F-FMT-01..10)", () => {
     const res = minifyDocument("json", '{\n  "x": 1,\n  "y": [2, 3]\n}');
     expect(res.ok).toBe(true);
     expect(res.formatted).toBe('{"x":1,"y":[2,3]}');
+  });
+
+  it("sniffs, formats, and minifies a selected JSON snippet inside a multi-packet plain text file", async () => {
+    const packet1 = '{"v":"2.7.7","id":1}';
+    const packet2 = '{"v":"2.7.7","id":2,"items":["a","b"]}';
+    const docText = `${packet1}\n\n${packet2}\n`;
+
+    // Whole file is not a single JSON document
+    expect(sniffContentFormat("packets.txt", docText)).toBeNull();
+    // Selected packet is valid JSON
+    expect(sniffSnippetFormat(packet2)).toBe("json");
+
+    const fmtRes = await formatSelectionSnippet({
+      kind: "json",
+      selectedText: packet2,
+      tabSize: 2,
+    });
+    expect(fmtRes.ok).toBe(true);
+    expect(fmtRes.formatted).toBe('{\n  "v": "2.7.7",\n  "id": 2,\n  "items": [\n    "a",\n    "b"\n  ]\n}');
+
+    const minRes = minifySelectionSnippet({
+      kind: "json",
+      selectedText: `${fmtRes.formatted}\n`,
+    });
+    expect(minRes.ok).toBe(true);
+    expect(minRes.formatted).toBe(`${packet2}\n`);
+  });
+
+  it("formats a standalone JSON selection in place via formatDocument without rewriting surrounding lines", async () => {
+    const docText = '{"first":1}\n\n  {"second":[1,2]}\n';
+    const start = docText.indexOf('{"second"');
+    const end = start + '{"second":[1,2]}'.length;
+
+    const res = await formatDocument({
+      kind: "json",
+      text: docText,
+      tabSize: 2,
+      selectionRange: { start, end },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.usedFallbackFullDoc).toBe(false);
+    expect(res.formatted).toContain('{"first":1}\n\n  {\n    "second": [\n      1,\n      2\n    ]\n  }\n');
+  });
+
+  it("matches urlencoder.io and urldecoder.io rules (UTF-8 encodeURIComponent/decodeURIComponent)", () => {
+    const enc = urlEncodeText("a b+c/d?e=f&g=你好!*'()~-_.\r\nline2");
+    expect(enc).toEqual({
+      ok: true,
+      result: "a%20b%2Bc%2Fd%3Fe%3Df%26g%3D%E4%BD%A0%E5%A5%BD!*'()~-_.%0Aline2",
+    });
+
+    const dec = urlDecodeText("a+b%20c%2Bd%2F%E4%BD%A0%E5%A5%BD");
+    expect(dec).toEqual({
+      ok: true,
+      result: "a+b c+d/你好",
+    });
+
+    // Malformed percent sequence or truncated UTF-8 fails cleanly
+    expect(urlDecodeText("100%20ok%2Gtest%")).toEqual({ ok: false });
+    expect(urlDecodeText("abc%E4%BD")).toEqual({ ok: false });
   });
 });

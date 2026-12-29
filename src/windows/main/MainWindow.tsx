@@ -47,6 +47,10 @@ import { ImageViewer } from "@/windows/project/viewers/ImageViewer";
 import { BinaryHexViewer } from "@/windows/project/viewers/BinaryHexViewer";
 import { LargeFileViewer } from "@/windows/project/viewers/LargeFileViewer";
 import { IdeaDiffViewer } from "@/windows/project/diff/IdeaDiffViewer";
+import {
+  ClipboardDiffModal,
+  type ClipboardDiffState,
+} from "@/windows/project/diff/ClipboardDiffModal";
 import { PushDialog } from "@/windows/project/remote/PushDialog";
 import { UpdateProjectDialog } from "@/windows/project/remote/UpdateProjectDialog";
 import { GitConsolePanel } from "@/windows/project/console/GitConsolePanel";
@@ -160,6 +164,7 @@ export const MainWindow: React.FC = () => {
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [projectToolbarHost, setProjectToolbarHost] = useState<HTMLDivElement | null>(null);
   const [looseToolbarHost, setLooseToolbarHost] = useState<HTMLDivElement | null>(null);
+  const [clipboardDiff, setClipboardDiff] = useState<ClipboardDiffState | null>(null);
 
   const commitMsgInputRef = useRef<HTMLTextAreaElement | null>(null);
   const bypassExitGuardRef = useRef(false);
@@ -696,13 +701,15 @@ export const MainWindow: React.FC = () => {
         onOpenFileHistory: gitAvailable
           ? () => activeProjectStore.getState().openFileHistory(tab.relPath)
           : undefined,
-        onCompareClipboard: (clipText) =>
+        onCompareClipboard: (clipText, currentEditorText) =>
           activeProjectStore.getState().openDiffTab({
             relPath: tab.relPath,
-            leftRev: "HEAD",
+            leftRev: "CURRENT",
+            leftTextOverride: currentEditorText,
+            leftLabelOverride: t("editor.currentContentLabel", { name: tab.title }),
             rightTextOverride: clipText,
-            rightLabelOverride: "剪贴板内容",
-            title: `${tab.title} ↔ 剪贴板`,
+            rightLabelOverride: t("editor.clipboardLabel"),
+            title: t("editor.compareClipboardTitle", { name: tab.title }),
           }),
       };
     }
@@ -743,6 +750,16 @@ export const MainWindow: React.FC = () => {
           : undefined,
         onDismissFormatBanner: (perm) =>
           looseApi.dismissFormatBanner(fid, perm),
+        onCompareClipboard: (clipText, currentEditorText) =>
+          setClipboardDiff({
+            title: t("editor.compareClipboardTitle", { name: activeLooseSession.name }),
+            leftLabel: t("editor.currentContentLabel", { name: activeLooseSession.name }),
+            rightLabel: t("editor.clipboardLabel"),
+            leftText: currentEditorText,
+            rightText: clipText,
+            pathForDetect: activeLooseSession.name,
+            languageOverride: activeLooseSession.languageOverride,
+          }),
       };
     }
 
@@ -755,6 +772,7 @@ export const MainWindow: React.FC = () => {
     activeLooseEntry,
     activeLooseSession,
     gitAvailable,
+    t,
   ]);
 
   const showSubdirBanner = Boolean(
@@ -1308,6 +1326,10 @@ export const MainWindow: React.FC = () => {
           bypassExitGuardRef.current = true;
           await getCurrentWindow().destroy();
         }}
+      />
+      <ClipboardDiffModal
+        data={clipboardDiff}
+        onClose={() => setClipboardDiff(null)}
       />
       <NotificationCenter />
     </div>

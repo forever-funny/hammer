@@ -842,6 +842,18 @@ body,
   background: var(--border-subtle);
 }
 
+/* Harmonize Monaco popovers (Command Palette, Find widget, Hover) with Hammer theme */
+.monaco-editor .quick-input-widget,
+.monaco-editor .find-widget,
+.monaco-editor .monaco-hover {
+  border-radius: var(--radius-card) !important;
+  box-shadow: var(--shadow-popover) !important;
+}
+.monaco-editor .quick-input-widget {
+  border: 1px solid var(--border-strong) !important;
+  overflow: hidden;
+}
+
 /* Monaco Gutter Diff Markers (F-ED-08) */
 .hm-gutter-added {
   border-left: 3px solid var(--gutter-added);

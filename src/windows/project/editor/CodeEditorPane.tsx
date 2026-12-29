@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import * as monaco from "monaco-editor";
-import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   AlertTriangle,
   ArrowDown,
@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api, parseAppError } from "@/ipc/client";
 import type { BlameLine, FileContent, LineMarker, Scope } from "@/ipc/types";
+import { ContextMenu, type ContextMenuItem } from "@/components/ContextMenu";
 import {
   detectLanguageByPath,
   getLanguageById,
@@ -31,8 +32,15 @@ import {
 import {
   detectUnformatted,
   formatDocument,
+  formatSelectionSnippet,
+  looksLikeJsonSnippet,
+  looksLikeXmlSnippet,
   minifyDocument,
+  minifySelectionSnippet,
   sniffContentFormat,
+  sniffSnippetFormat,
+  urlDecodeText,
+  urlEncodeText,
   validateSyntax,
   type FormatKind,
 } from "@/features/format";
@@ -73,7 +81,7 @@ export interface EditorDocumentProps {
   onOpenDiff?: () => void;
   onJumpToLogCommit?: (sha: string) => void;
   onOpenFileHistory?: () => void;
-  onCompareClipboard?: (clipboardText: string) => void;
+  onCompareClipboard?: (clipboardText: string, currentEditorText: string) => void;
 }
 
 interface Props {
@@ -103,6 +111,7 @@ export const CodeEditorPane: React.FC<Props> = ({
 
   const [formatMenuOpen, setFormatMenuOpen] = useState(false);
   const formatMenuRef = useRef<HTMLDivElement>(null);
+  const [editorContextMenu, setEditorContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [hasSelection, setHasSelection] = useState(false);
   const [lineMarkers, setLineMarkers] = useState<LineMarker[]>([]);
   const [activeMarkerPopup, setActiveMarkerPopup] = useState<{
@@ -136,11 +145,12 @@ export const CodeEditorPane: React.FC<Props> = ({
   const toggleBlameRef = useRef(toggleBlame);
   toggleBlameRef.current = toggleBlame;
 
-  // Reset blame & format menu when switching file
+  // Reset blame & menus when switching file
   useEffect(() => {
     setBlameOpen(false);
     setBlameLines([]);
     setFormatMenuOpen(false);
+    setEditorContextMenu(null);
   }, [doc.modelUri]);
 
   useEffect(() => {
@@ -250,24 +260,47 @@ export const CodeEditorPane: React.FC<Props> = ({
     editor.pushUndoStop();
   }, []);
 
+  const applyUndoableRangeEdit = useCallback(
+    (range: monaco.IRange, newText: string) => {
+      const editor = editorRef.current;
+      const model = editor?.getModel();
+      if (!editor || !model) return;
+      if (model.getValueInRange(range) === newText) return;
+      editor.pushUndoStop();
+      editor.executeEdits("hammer-format", [
+        {
+          range,
+          text: newText,
+          forceMoveMarkers: true,
+        },
+      ]);
+      editor.pushUndoStop();
+    },
+    [],
+  );
+
+  const shiftSelectionError = useCallback(
+    (
+      err: { line: number; column: number; message: string },
+      sel: monaco.Selection,
+    ) => ({
+      line: sel.startLineNumber + Math.max(1, err.line) - 1,
+      column:
+        err.line <= 1 ? sel.startColumn + Math.max(1, err.column) - 1 : err.column,
+      message: err.message,
+    }),
+    [],
+  );
+
   const runFormat = useCallback(
     async (selectionOnly = false) => {
-      if (!effectiveFormatKind) return;
+      if (docRef.current.content.readonly) return;
       clearFormatDiagnostics();
       const editor = editorRef.current;
       const model = editor?.getModel();
       const text = model ? model.getValue() : docRef.current.currentText;
-
-      let selectionRange: { start: number; end: number } | null = null;
-      if (selectionOnly && editor && model) {
-        const sel = editor.getSelection();
-        if (sel && !sel.isEmpty()) {
-          selectionRange = {
-            start: model.getOffsetAt(sel.getStartPosition()),
-            end: model.getOffsetAt(sel.getEndPosition()),
-          };
-        }
-      }
+      const sel = editor?.getSelection() ?? null;
+      const hasSel = Boolean(sel && !sel.isEmpty() && model);
 
       // Resolve `.editorconfig` indent_size first (F-FMT-12), falling back to global settings.tabSize
       let effectiveTabSize = settings?.tabSize ?? 2;
@@ -278,6 +311,72 @@ export const CodeEditorPane: React.FC<Props> = ({
         }
       } catch {
         // Ignore editorconfig lookup errors
+      }
+
+      // True in-place selection formatting for standalone JSON/JSONC/XML snippets
+      // (works even inside .txt / multi-packet log / plaintext files)
+      if (selectionOnly && hasSel && sel && model) {
+        const selectedText = model.getValueInRange(sel);
+        const lineText = model.getLineContent(sel.startLineNumber);
+        const beforeSel = lineText.slice(0, Math.max(0, sel.startColumn - 1));
+        const baseIndent = beforeSel.match(/^[ \t]*/)?.[0] ?? "";
+
+        let snippetKind: "json" | "jsonc" | "xml" | null = null;
+        if (
+          effectiveFormatKind === "json" ||
+          effectiveFormatKind === "jsonc" ||
+          effectiveFormatKind === "xml"
+        ) {
+          snippetKind = effectiveFormatKind;
+        } else if (!effectiveFormatKind) {
+          const sniffed = sniffSnippetFormat(selectedText);
+          if (sniffed) {
+            snippetKind = sniffed;
+          } else if (looksLikeJsonSnippet(selectedText)) {
+            snippetKind = "json";
+          } else if (looksLikeXmlSnippet(selectedText)) {
+            snippetKind = "xml";
+          } else {
+            flashStatus(t("format.unsupportedFormat"));
+            return;
+          }
+        }
+
+        if (snippetKind) {
+          const snippetOutcome = await formatSelectionSnippet({
+            kind: snippetKind,
+            selectedText,
+            tabSize: effectiveTabSize,
+            baseIndent,
+          });
+          if (snippetOutcome.ok && snippetOutcome.formatted !== undefined) {
+            applyUndoableRangeEdit(sel, snippetOutcome.formatted);
+            flashStatus(t("format.formatSelectionOk"));
+            return;
+          }
+          // If the document itself has no formatKind (e.g. .txt), surface the snippet syntax error directly
+          if (!effectiveFormatKind) {
+            if (snippetOutcome.error) {
+              showFormatError(shiftSelectionError(snippetOutcome.error, sel));
+            } else {
+              flashStatus(t("format.unsupportedFormat"));
+            }
+            return;
+          }
+        }
+      }
+
+      if (!effectiveFormatKind) {
+        flashStatus(t("format.unsupportedFormat"));
+        return;
+      }
+
+      let selectionRange: { start: number; end: number } | null = null;
+      if (selectionOnly && hasSel && sel && model) {
+        selectionRange = {
+          start: model.getOffsetAt(sel.getStartPosition()),
+          end: model.getOffsetAt(sel.getEndPosition()),
+        };
       }
 
       const outcome = await formatDocument({
@@ -294,7 +393,11 @@ export const CodeEditorPane: React.FC<Props> = ({
 
       applyUndoableFullEdit(outcome.formatted);
       flashStatus(
-        outcome.usedFallbackFullDoc ? t("format.selectionFallback") : t("format.formattedOk"),
+        outcome.usedFallbackFullDoc
+          ? t("format.selectionFallback")
+          : selectionOnly && selectionRange
+            ? t("format.formatSelectionOk")
+            : t("format.formattedOk"),
       );
     },
     [
@@ -303,6 +406,8 @@ export const CodeEditorPane: React.FC<Props> = ({
       settings?.tabSize,
       showFormatError,
       applyUndoableFullEdit,
+      applyUndoableRangeEdit,
+      shiftSelectionError,
       flashStatus,
       t,
     ],
@@ -311,25 +416,260 @@ export const CodeEditorPane: React.FC<Props> = ({
   const runFormatRef = useRef(runFormat);
   runFormatRef.current = runFormat;
 
-  const runMinify = useCallback(() => {
-    if (!effectiveFormatKind) return;
-    clearFormatDiagnostics();
-    const text = editorRef.current?.getValue() ?? docRef.current.currentText;
-    const outcome = minifyDocument(effectiveFormatKind, text);
-    if (!outcome.ok || outcome.formatted === undefined) {
-      if (outcome.error) showFormatError(outcome.error);
-      return;
+  const runMinify = useCallback(
+    (preferSelection = false) => {
+      if (docRef.current.content.readonly) return;
+      clearFormatDiagnostics();
+      const editor = editorRef.current;
+      const model = editor?.getModel();
+      const sel = editor?.getSelection() ?? null;
+      const hasSel = Boolean(sel && !sel.isEmpty() && model);
+
+      if (preferSelection && hasSel && sel && model) {
+        const selectedText = model.getValueInRange(sel);
+        const sniffed = sniffSnippetFormat(selectedText);
+        let targetKind: "json" | "xml" | null = null;
+        if (sniffed) {
+          targetKind = sniffed;
+        } else if (looksLikeJsonSnippet(selectedText)) {
+          targetKind = "json";
+        } else if (looksLikeXmlSnippet(selectedText)) {
+          targetKind = "xml";
+        } else if (effectiveFormatKind === "json" || effectiveFormatKind === "xml") {
+          targetKind = effectiveFormatKind;
+        }
+
+        if (!targetKind) {
+          flashStatus(t("format.unsupportedMinify"));
+          return;
+        }
+
+        const outcome = minifySelectionSnippet({
+          kind: targetKind,
+          selectedText,
+        });
+        if (!outcome.ok || outcome.formatted === undefined) {
+          if (outcome.error) {
+            showFormatError(shiftSelectionError(outcome.error, sel));
+          } else {
+            flashStatus(t("format.unsupportedMinify"));
+          }
+          return;
+        }
+        applyUndoableRangeEdit(sel, outcome.formatted);
+        flashStatus(t("format.minifySelectionOk"));
+        return;
+      }
+
+      const text = editor?.getValue() ?? docRef.current.currentText;
+      let docKind: "json" | "xml" | null = null;
+      if (effectiveFormatKind === "json" || effectiveFormatKind === "xml") {
+        docKind = effectiveFormatKind;
+      } else {
+        const sniffed = sniffSnippetFormat(text);
+        if (sniffed) {
+          docKind = sniffed;
+        } else if (looksLikeJsonSnippet(text)) {
+          docKind = "json";
+        } else if (looksLikeXmlSnippet(text)) {
+          docKind = "xml";
+        }
+      }
+
+      if (!docKind) {
+        flashStatus(t("format.unsupportedMinify"));
+        return;
+      }
+
+      const outcome = minifyDocument(docKind, text);
+      if (!outcome.ok || outcome.formatted === undefined) {
+        if (outcome.error) showFormatError(outcome.error);
+        return;
+      }
+      applyUndoableFullEdit(outcome.formatted);
+      flashStatus(t("format.minifiedOk"));
+    },
+    [
+      effectiveFormatKind,
+      clearFormatDiagnostics,
+      showFormatError,
+      applyUndoableFullEdit,
+      applyUndoableRangeEdit,
+      shiftSelectionError,
+      flashStatus,
+      t,
+    ],
+  );
+
+  const runMinifyRef = useRef(runMinify);
+  runMinifyRef.current = runMinify;
+
+  const runUrlTransform = useCallback(
+    (mode: "encode" | "decode") => {
+      if (docRef.current.content.readonly) return;
+      const editor = editorRef.current;
+      const model = editor?.getModel();
+      if (!editor || !model) return;
+
+      const transform = mode === "encode" ? urlEncodeText : urlDecodeText;
+      const nonEmptySels = (editor.getSelections() ?? []).filter((s) => !s.isEmpty());
+
+      if (nonEmptySels.length > 0) {
+        const edits: monaco.editor.IIdentifiedSingleEditOperation[] = [];
+        let changed = false;
+        for (const range of nonEmptySels) {
+          const raw = model.getValueInRange(range);
+          const out = transform(raw);
+          if (!out.ok || out.result === undefined) {
+            useNotifications
+              .getState()
+              .push(
+                "error",
+                mode === "encode"
+                  ? t("format.urlEncodeError")
+                  : t("format.urlDecodeError"),
+              );
+            return;
+          }
+          if (out.result !== raw) {
+            changed = true;
+            edits.push({
+              range,
+              text: out.result,
+              forceMoveMarkers: true,
+            });
+          }
+        }
+        if (changed) {
+          editor.pushUndoStop();
+          editor.executeEdits("hammer-url-codec", edits);
+          editor.pushUndoStop();
+        }
+        flashStatus(
+          mode === "encode"
+            ? t("format.urlEncodedSelectionOk")
+            : t("format.urlDecodedSelectionOk"),
+        );
+        editor.focus();
+        return;
+      }
+
+      const fullText = model.getValue();
+      const out = transform(fullText);
+      if (!out.ok || out.result === undefined) {
+        useNotifications
+          .getState()
+          .push(
+            "error",
+            mode === "encode"
+              ? t("format.urlEncodeError")
+              : t("format.urlDecodeError"),
+          );
+        return;
+      }
+      applyUndoableFullEdit(out.result);
+      flashStatus(
+        mode === "encode" ? t("format.urlEncodedOk") : t("format.urlDecodedOk"),
+      );
+      editor.focus();
+    },
+    [applyUndoableFullEdit, flashStatus, t],
+  );
+
+  const runUrlTransformRef = useRef(runUrlTransform);
+  runUrlTransformRef.current = runUrlTransform;
+
+  const handleCopy = useCallback(async () => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model) return;
+    const sels = (editor.getSelections() ?? []).filter((s) => !s.isEmpty());
+    if (sels.length === 0) return;
+    const copied = sels.map((s) => model.getValueInRange(s)).join("\n");
+    try {
+      await writeText(copied);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(copied);
+      } catch {
+        useNotifications.getState().push("warning", t("editor.clipboardWriteError"));
+      }
     }
-    applyUndoableFullEdit(outcome.formatted);
-    flashStatus(t("format.minifiedOk"));
-  }, [
-    effectiveFormatKind,
-    clearFormatDiagnostics,
-    showFormatError,
-    applyUndoableFullEdit,
-    flashStatus,
-    t,
-  ]);
+    editor.focus();
+  }, [t]);
+
+  const handleCut = useCallback(async () => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model || docRef.current.content.readonly) return;
+    const sels = (editor.getSelections() ?? []).filter((s) => !s.isEmpty());
+    if (sels.length === 0) return;
+    const copied = sels.map((s) => model.getValueInRange(s)).join("\n");
+    try {
+      await writeText(copied);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(copied);
+      } catch {
+        useNotifications.getState().push("warning", t("editor.clipboardWriteError"));
+        return;
+      }
+    }
+    editor.pushUndoStop();
+    editor.executeEdits(
+      "hammer-cut",
+      sels.map((range) => ({ range, text: "", forceMoveMarkers: true })),
+    );
+    editor.pushUndoStop();
+    editor.focus();
+  }, [t]);
+
+  const handlePaste = useCallback(async () => {
+    const editor = editorRef.current;
+    if (!editor || docRef.current.content.readonly) return;
+    let clip = "";
+    try {
+      clip = (await readText()) ?? "";
+    } catch {
+      try {
+        clip = await navigator.clipboard.readText();
+      } catch {
+        useNotifications.getState().push("warning", t("editor.clipboardReadError"));
+        return;
+      }
+    }
+    const sels = editor.getSelections();
+    if (!sels || sels.length === 0) return;
+    editor.pushUndoStop();
+    editor.executeEdits(
+      "hammer-paste",
+      sels.map((range) => ({ range, text: clip, forceMoveMarkers: true })),
+    );
+    editor.pushUndoStop();
+    editor.focus();
+  }, [t]);
+
+  const handleSelectAll = useCallback(() => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model) return;
+    editor.setSelection(model.getFullModelRange());
+    editor.focus();
+  }, []);
+
+  const handleCompareClipboard = useCallback(async () => {
+    try {
+      const clip = await readText();
+      const currentText =
+        editorRef.current?.getModel()?.getValue() ?? docRef.current.currentText;
+      docRef.current.onCompareClipboard?.(clip ?? "", currentText);
+    } catch {
+      useNotifications.getState().push("warning", t("editor.clipboardReadError"));
+    }
+  }, [t]);
+
+  const handleCompareClipboardRef = useRef(handleCompareClipboard);
+  handleCompareClipboardRef.current = handleCompareClipboard;
 
   const runValidate = useCallback(async () => {
     if (!effectiveFormatKind) return;
@@ -389,6 +729,7 @@ export const CodeEditorPane: React.FC<Props> = ({
       renderWhitespace: "selection",
       smoothScrolling: true,
       cursorBlinking: "smooth",
+      contextmenu: false,
       readOnly: docRef.current.content.readonly,
     });
 
@@ -421,11 +762,10 @@ export const CodeEditorPane: React.FC<Props> = ({
       editor.trigger("hammer", "editor.action.startFindReplaceAction", null);
     });
 
+    // Register Hammer actions for Command Palette (F1); right-click menu is rendered via Hammer's frosted-glass ContextMenu
     editor.addAction({
       id: "hammer.formatDoc",
       label: t("format.formatDoc"),
-      contextMenuGroupId: "1_modification",
-      contextMenuOrder: 1,
       run: () => {
         void runFormatRef.current(false);
       },
@@ -433,17 +773,34 @@ export const CodeEditorPane: React.FC<Props> = ({
     editor.addAction({
       id: "hammer.formatSelection",
       label: t("format.formatSelection"),
-      contextMenuGroupId: "1_modification",
-      contextMenuOrder: 2,
       run: () => {
         void runFormatRef.current(true);
       },
     });
     editor.addAction({
+      id: "hammer.minifyJson",
+      label: t("format.minifyJson"),
+      run: () => {
+        runMinifyRef.current(true);
+      },
+    });
+    editor.addAction({
+      id: "hammer.urlEncode",
+      label: t("format.urlEncode"),
+      run: () => {
+        runUrlTransformRef.current("encode");
+      },
+    });
+    editor.addAction({
+      id: "hammer.urlDecode",
+      label: t("format.urlDecode"),
+      run: () => {
+        runUrlTransformRef.current("decode");
+      },
+    });
+    editor.addAction({
       id: "hammer.toggleBlame",
       label: t("blame.toggle"),
-      contextMenuGroupId: "9_cutcopypaste",
-      contextMenuOrder: 20,
       run: () => {
         void toggleBlameRef.current();
       },
@@ -451,8 +808,6 @@ export const CodeEditorPane: React.FC<Props> = ({
     editor.addAction({
       id: "hammer.showFileHistory",
       label: t("history.title"),
-      contextMenuGroupId: "9_cutcopypaste",
-      contextMenuOrder: 21,
       run: () => {
         docRef.current.onOpenFileHistory?.();
       },
@@ -460,21 +815,26 @@ export const CodeEditorPane: React.FC<Props> = ({
     editor.addAction({
       id: "hammer.compareClipboard",
       label: t("m4.compareClipboard"),
-      contextMenuGroupId: "9_cutcopypaste",
-      contextMenuOrder: 22,
       run: async () => {
-        try {
-          const clip = await readText();
-          docRef.current.onCompareClipboard?.(clip ?? "");
-        } catch {
-          useNotifications.getState().push("warning", "无法读取剪贴板文本");
-        }
+        await handleCompareClipboardRef.current();
       },
     });
 
     setEditorLineHeight(editor.getOption(monaco.editor.EditorOption.lineHeight));
 
     const disposables = [
+      editor.onContextMenu((e) => {
+        e.event.preventDefault();
+        e.event.stopPropagation();
+        const curSel = editor.getSelection();
+        if ((!curSel || curSel.isEmpty()) && e.target.position) {
+          editor.setPosition(e.target.position);
+        }
+        setEditorContextMenu({
+          x: e.event.browserEvent.clientX,
+          y: e.event.browserEvent.clientY,
+        });
+      }),
       editor.onDidScrollChange((e) => {
         setEditorScrollTop(e.scrollTop);
         setEditorLineHeight(editor.getOption(monaco.editor.EditorOption.lineHeight));
@@ -714,6 +1074,192 @@ export const CodeEditorPane: React.FC<Props> = ({
   const showSvgToggle = Boolean(doc.content.isSvg && doc.onToggleSvgMode);
   const hasToolbarActions = showGitActions || showSvgToggle || isMd || showFormatButton;
   const isDocked = Boolean(toolbarHost);
+
+  const editorContextMenuItems = useMemo<ContextMenuItem[]>(() => {
+    if (!editorContextMenu) return [];
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    const sel = editor?.getSelection();
+    const hasSel = Boolean(sel && !sel.isEmpty() && model);
+    const selectedText = hasSel && sel && model ? model.getValueInRange(sel) : "";
+    const readonly = doc.content.readonly;
+
+    const selSniffed = hasSel ? sniffSnippetFormat(selectedText) : null;
+    const selLooksJson = hasSel && looksLikeJsonSnippet(selectedText);
+    const selLooksXml = hasSel && looksLikeXmlSnippet(selectedText);
+
+    const canFormatDoc = !readonly && Boolean(effectiveFormatKind);
+    const canFormatSelection =
+      !readonly &&
+      hasSel &&
+      (Boolean(effectiveFormatKind) ||
+        selSniffed !== null ||
+        selLooksJson ||
+        selLooksXml);
+
+    const showMinifyItem =
+      effectiveFormatKind === "json" ||
+      effectiveFormatKind === "xml" ||
+      effectiveFormatKind === null ||
+      selSniffed === "json" ||
+      selSniffed === "xml" ||
+      selLooksJson;
+
+    const canMinifyNow =
+      !readonly &&
+      (hasSel
+        ? effectiveFormatKind === "json" ||
+          effectiveFormatKind === "xml" ||
+          selSniffed !== null ||
+          selLooksJson ||
+          selLooksXml
+        : effectiveFormatKind === "json" || effectiveFormatKind === "xml");
+
+    const minifyLabel =
+      effectiveFormatKind === "xml" && !selLooksJson && selSniffed !== "json"
+        ? t("format.minify")
+        : t("format.minifyJson");
+
+    const items: ContextMenuItem[] = [
+      {
+        id: "cut",
+        label: t("editor.cut"),
+        shortcut: "Ctrl+X",
+        disabled: readonly || !hasSel,
+        onClick: () => void handleCut(),
+      },
+      {
+        id: "copy",
+        label: t("editor.copy"),
+        shortcut: "Ctrl+C",
+        disabled: !hasSel,
+        onClick: () => void handleCopy(),
+      },
+      {
+        id: "paste",
+        label: t("editor.paste"),
+        shortcut: "Ctrl+V",
+        disabled: readonly,
+        onClick: () => void handlePaste(),
+      },
+      {
+        id: "select-all",
+        label: t("editor.selectAll"),
+        shortcut: "Ctrl+A",
+        disabled: !model,
+        onClick: handleSelectAll,
+      },
+      { id: "sep-format", separator: true },
+      {
+        id: "format-doc",
+        label: t("format.formatDocLabel"),
+        shortcut: "Ctrl+Alt+L",
+        disabled: !canFormatDoc,
+        onClick: () => void runFormat(false),
+      },
+      {
+        id: "format-selection",
+        label: t("format.formatSelection"),
+        disabled: !canFormatSelection,
+        onClick: () => void runFormat(true),
+      },
+    ];
+
+    if (showMinifyItem) {
+      items.push({
+        id: "minify-json",
+        label: minifyLabel,
+        disabled: !canMinifyNow,
+        onClick: () => runMinify(true),
+      });
+    }
+
+    items.push(
+      {
+        id: "url-encode",
+        label: t("format.urlEncode"),
+        disabled: readonly || !model,
+        onClick: () => runUrlTransform("encode"),
+      },
+      {
+        id: "url-decode",
+        label: t("format.urlDecode"),
+        disabled: readonly || !model,
+        onClick: () => runUrlTransform("decode"),
+      },
+      {
+        id: "change-all",
+        label: t("editor.changeAllOccurrences"),
+        shortcut: "Ctrl+F2",
+        disabled: readonly,
+        onClick: () => {
+          editor?.focus();
+          editor?.trigger("hammer", "editor.action.changeAll", null);
+        },
+      },
+    );
+
+    const compareAndGitItems: ContextMenuItem[] = [];
+    if (doc.onCompareClipboard) {
+      compareAndGitItems.push({
+        id: "compare-clipboard",
+        label: t("m4.compareClipboard"),
+        onClick: () => void handleCompareClipboard(),
+      });
+    }
+    if (showGitActions) {
+      compareAndGitItems.push({
+        id: "toggle-blame",
+        label: blameOpen ? t("blame.close") : t("blame.toggle"),
+        onClick: () => void toggleBlame(),
+      });
+      const openFileHistory = doc.onOpenFileHistory;
+      if (openFileHistory) {
+        compareAndGitItems.push({
+          id: "file-history",
+          label: t("history.title"),
+          onClick: () => openFileHistory(),
+        });
+      }
+    }
+
+    if (compareAndGitItems.length > 0) {
+      items.push({ id: "sep-git", separator: true }, ...compareAndGitItems);
+    }
+
+    items.push(
+      { id: "sep-tools", separator: true },
+      {
+        id: "command-palette",
+        label: t("editor.commandPalette"),
+        shortcut: "F1",
+        onClick: () => {
+          editor?.focus();
+          editor?.trigger("hammer", "editor.action.quickCommand", null);
+        },
+      },
+    );
+
+    return items;
+  }, [
+    editorContextMenu,
+    doc.content.readonly,
+    doc.onCompareClipboard,
+    doc.onOpenFileHistory,
+    effectiveFormatKind,
+    showGitActions,
+    blameOpen,
+    handleCut,
+    handleCopy,
+    handlePaste,
+    handleSelectAll,
+    runFormat,
+    runMinify,
+    runUrlTransform,
+    handleCompareClipboard,
+    toggleBlame,
+    t,
+  ]);
 
   const actionBarContent = hasToolbarActions ? (
     <div
@@ -1221,6 +1767,14 @@ export const CodeEditorPane: React.FC<Props> = ({
           </div>
         )}
       </div>
+      {editorContextMenu && (
+        <ContextMenu
+          x={editorContextMenu.x}
+          y={editorContextMenu.y}
+          items={editorContextMenuItems}
+          onClose={() => setEditorContextMenu(null)}
+        />
+      )}
     </div>
   );
 };

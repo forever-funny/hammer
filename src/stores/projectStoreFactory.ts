@@ -52,6 +52,8 @@ export interface DiffTab {
   origPath?: string | null;
   title: string;
   leftRev: string;
+  leftTextOverride?: string;
+  leftLabelOverride?: string;
   rightRev?: string;
   rightTextOverride?: string;
   rightLabelOverride?: string;
@@ -182,6 +184,8 @@ export interface ProjectInstanceState {
     relPath: string;
     origPath?: string | null;
     leftRev?: string;
+    leftTextOverride?: string;
+    leftLabelOverride?: string;
     rightRev?: string;
     rightTextOverride?: string;
     rightLabelOverride?: string;
@@ -775,6 +779,8 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
         relPath,
         origPath,
         leftRev = "HEAD",
+        leftTextOverride,
+        leftLabelOverride,
         rightRev,
         rightTextOverride,
         rightLabelOverride,
@@ -793,6 +799,8 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
                 ? {
                     ...t,
                     origPath,
+                    leftTextOverride,
+                    leftLabelOverride,
                     rightRev,
                     rightTextOverride,
                     rightLabelOverride,
@@ -814,6 +822,8 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
           origPath,
           title: title ?? `${fileNameOf(cleanRel)}（差异）`,
           leftRev,
+          leftTextOverride,
+          leftLabelOverride,
           rightRev,
           rightTextOverride,
           rightLabelOverride,
