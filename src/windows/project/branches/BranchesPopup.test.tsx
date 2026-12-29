@@ -211,4 +211,90 @@ describe("BranchesPopup filtering and actions", () => {
     });
     expect(useWorkspaceStore.getState().branchesPopupOpen).toBe(false);
   });
+
+  it("lists tags in the branches dropdown, filters them, and supports detached tag checkout", async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "git_branches") {
+        return Promise.resolve({
+          current: "main",
+          isDetached: false,
+          headSha: "abc1234",
+          local: [
+            {
+              name: "main",
+              fullRef: "refs/heads/main",
+              isRemote: false,
+              remote: null,
+              isCurrent: true,
+              upstream: "origin/main",
+              ahead: 0,
+              behind: 0,
+              lastCommitSha: "abc1234",
+              lastCommitSubject: "feat: init",
+              lastCommitTime: 1700000000,
+            },
+          ],
+          remote: [],
+          tags: [
+            {
+              name: "v1.2.0",
+              sha: "1122334",
+              isAnnotated: true,
+              taggerDate: 1700000200,
+              message: "release v1.2.0",
+            },
+            {
+              name: "v1.1.0",
+              sha: "5566778",
+              isAnnotated: false,
+              taggerDate: 1700000100,
+              message: "",
+            },
+          ],
+          remotes: [
+            {
+              name: "origin",
+              fetchUrl: "https://example.com/repo.git",
+              pushUrl: "https://example.com/repo.git",
+            },
+          ],
+        });
+      }
+      if (cmd === "git_checkout_start") {
+        return Promise.resolve("task-tag-checkout-1");
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const store = getOrCreateProjectStore("p1");
+    render(<BranchesPopup store={store} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("v1.2.0")).toBeInTheDocument();
+    });
+    expect(screen.getByText("标签 (2)")).toBeInTheDocument();
+
+    const searchInput = screen.getByPlaceholderText("搜索分支或标签…");
+    fireEvent.change(searchInput, { target: { value: "v1.2" } });
+    expect(screen.getByText("v1.2.0")).toBeInTheDocument();
+    expect(screen.queryByText("v1.1.0")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("v1.2.0"));
+    const submenu = await screen.findByTestId("branch-action-submenu");
+    expect(submenu).toBeInTheDocument();
+    expect(screen.getByText("从 'v1.2.0' 新建分支…")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("签出"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("git_checkout_start", {
+        projectId: "p1",
+        target: "v1.2.0",
+        isRemote: false,
+        detach: true,
+        mode: "normal",
+      });
+    });
+    expect(useWorkspaceStore.getState().branchesPopupOpen).toBe(false);
+  });
 });

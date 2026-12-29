@@ -68,7 +68,13 @@ export const ClipboardDiffModal: React.FC<Props> = ({ data, onClose }) => {
       fontSize: curSettings?.fontSize ?? 14,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
+      glyphMargin: false,
+      lineNumbersMinChars: 3,
+      lineDecorationsWidth: 4,
       contextmenu: false,
+      unicodeHighlight: {
+        ambiguousCharacters: Boolean(curSettings?.highlightAmbiguousCharacters),
+      },
     });
 
     const originalModel = monaco.editor.createModel(data.leftText, monacoLang);
@@ -90,6 +96,9 @@ export const ClipboardDiffModal: React.FC<Props> = ({ data, onClose }) => {
       renderSideBySide: sideBySide,
       fontFamily: settings?.fontFamily,
       fontSize: settings?.fontSize ?? 14,
+      unicodeHighlight: {
+        ambiguousCharacters: Boolean(settings?.highlightAmbiguousCharacters),
+      },
     });
     if (data) {
       monaco.editor.setTheme(getMonacoThemeName(settings?.theme));

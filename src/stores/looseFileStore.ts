@@ -20,6 +20,7 @@ export interface LooseFileSession {
   eol: string;
   mtimeMs: number;
   languageOverride?: string;
+  wordWrapOverride?: boolean;
   markdownMode: "source" | "split" | "preview";
   markdownModeCustomized?: boolean;
   svgAsSource: boolean;
@@ -59,6 +60,7 @@ interface LooseFileStoreState {
   saveAllDirtyLooseFiles: () => Promise<boolean>;
   renameSession: (fileId: string, name: string) => void;
   setLanguage: (fileId: string, langId: string) => void;
+  setWordWrap: (fileId: string, wordWrap: boolean) => void;
   setEol: (fileId: string, eol: "LF" | "CRLF") => void;
   setEncoding: (fileId: string, encoding: string) => void;
   setMarkdownMode: (fileId: string, mode: "source" | "split" | "preview") => void;
@@ -68,6 +70,7 @@ interface LooseFileStoreState {
   handleExternalChange: (fileId: string, kind: "modified" | "removed" | string) => Promise<void>;
   resolveExternalConflict: (choice: "disk" | "memory") => void;
   removeSession: (fileId: string) => void;
+  flushDraft: (fileId: string) => Promise<void>;
   flushAllDrafts: () => Promise<void>;
   getDirtySessions: () => LooseFileSession[];
   isDirty: (fileId: string) => boolean;
@@ -536,6 +539,16 @@ export const useLooseFileStore = create<LooseFileStoreState>((set, get) => ({
     });
   },
 
+  setWordWrap: (fileId, wordWrap) => {
+    set((s) => {
+      const cur = s.sessions[fileId];
+      if (!cur) return s;
+      return {
+        sessions: { ...s.sessions, [fileId]: { ...cur, wordWrapOverride: wordWrap } },
+      };
+    });
+  },
+
   setEol: (fileId, eol) => {
     const cur = get().sessions[fileId];
     if (!cur) return;
@@ -758,6 +771,26 @@ export const useLooseFileStore = create<LooseFileStoreState>((set, get) => ({
       delete next[fileId];
       return { sessions: next };
     });
+  },
+
+  flushDraft: async (fileId) => {
+    clearLooseDraftTimer(fileId);
+    const s = get().sessions[fileId];
+    if (!s || !isSessionDirty(s)) return;
+    await api
+      .fsDraftSave(
+        { file: s.fileId },
+        "",
+        {
+          text: s.currentText,
+          encoding: s.encoding,
+          hasBom: s.hasBom,
+          eol: s.eol,
+          baseMtimeMs: s.mtimeMs,
+          updatedAtMs: Date.now(),
+        },
+      )
+      .catch(() => {});
   },
 
   flushAllDrafts: async () => {

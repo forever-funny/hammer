@@ -127,6 +127,21 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
     return dups;
   }, [workspace.projects]);
 
+  // Detect duplicate loose file names for parent-directory disambiguation
+  const duplicateFileNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of workspace.files) {
+      if (f.temporary) continue;
+      const key = f.name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [k, c] of counts.entries()) {
+      if (c > 1) dups.add(k);
+    }
+    return dups;
+  }, [workspace.files]);
+
   const orderedEntries: EntryRef[] = useMemo(() => {
     const projectRefs = workspace.projects.map((p): EntryRef => ({ project: p.id }));
     const fileRefs = workspace.files.map((f): EntryRef => ({ file: f.id }));
@@ -861,7 +876,9 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
               const isActive = activeFileId === f.id;
               const isFocused = isFileRef(focusedEntry) && focusedEntry.file === f.id;
               const isDirty = dirtyFiles.has(f.id);
-              const dirHint = parentDirPath(f.path);
+              const showParentDup =
+                !f.temporary && !f.missing && duplicateFileNames.has(f.name.toLowerCase());
+              const parentHint = showParentDup ? parentDirName(f.path) : "";
               const showDropBefore =
                 dragState?.group === "files" && dragState.overIndex === idx;
               const showDropAfter =
@@ -952,31 +969,53 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                         fontWeight: isActive ? 600 : 400,
                         color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
                         whiteSpace: "nowrap",
-                        flexShrink: 0,
-                        maxWidth: "55%",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
+                        minWidth: 0,
                       }}
                     >
                       {f.name}
                     </span>
 
-                    <span
-                      style={{
-                        fontSize: "var(--font-size-ui-xs)",
-                        color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        flex: 1,
-                      }}
-                    >
-                      {f.temporary
-                        ? t("workspace.tempFileLabel")
-                        : f.missing
-                          ? t("workspace.pathMissing")
-                          : dirHint}
-                    </span>
+                    {f.temporary ? (
+                      <span
+                        style={{
+                          fontSize: "var(--font-size-ui-xs)",
+                          color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {t("workspace.tempFileLabel")}
+                      </span>
+                    ) : parentHint ? (
+                      <span
+                        style={{
+                          fontSize: "var(--font-size-ui-xs)",
+                          color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          flexShrink: 1,
+                        }}
+                      >
+                        {parentHint}
+                      </span>
+                    ) : null}
+
+                    <span style={{ flex: 1 }} />
+
+                    {f.missing && (
+                      <span
+                        style={{
+                          fontSize: "var(--font-size-ui-xs)",
+                          color: "var(--warning)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {t("workspace.pathMissing")}
+                      </span>
+                    )}
 
                     {isDirty && (
                       <span

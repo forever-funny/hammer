@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Check } from "lucide-react";
 
 export interface ContextMenuItem {
   id: string;
   label?: string;
   shortcut?: string;
+  checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
   separator?: boolean;
@@ -65,6 +67,7 @@ export const ContextMenu: React.FC<Props> = ({ x, y, items, onClose }) => {
             key={item.id}
             type="button"
             className={`hm-menu-item${item.danger ? " danger" : ""}`}
+            aria-pressed={item.checked}
             disabled={item.disabled}
             onClick={() => {
               onClose();
@@ -72,8 +75,14 @@ export const ContextMenu: React.FC<Props> = ({ x, y, items, onClose }) => {
             }}
           >
             <span>{item.label}</span>
-            {item.shortcut && (
-              <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{item.shortcut}</span>
+            {item.checked !== undefined ? (
+              item.checked ? (
+                <Check size={13} color="var(--accent)" aria-hidden="true" />
+              ) : null
+            ) : (
+              item.shortcut && (
+                <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{item.shortcut}</span>
+              )
             )}
           </button>
         ),

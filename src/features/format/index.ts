@@ -248,7 +248,7 @@ export async function formatSelectionSnippet(params: {
   tabSize?: number;
   baseIndent?: string;
 }): Promise<FormatOutcome> {
-  const { kind, selectedText, tabSize = 2, baseIndent = "" } = params;
+  const { kind, selectedText, tabSize = 4, baseIndent = "" } = params;
   const { leadingWs, trimmed, trailingWs } = splitOuterWhitespace(selectedText);
   if (!trimmed) {
     return { ok: false };
@@ -350,7 +350,7 @@ export async function formatDocument(params: {
   tabSize?: number;
   selectionRange?: { start: number; end: number } | null;
 }): Promise<FormatOutcome> {
-  const { kind, text, tabSize = 2, selectionRange } = params;
+  const { kind, text, tabSize = 4, selectionRange } = params;
 
   const hasValidRange = Boolean(
     selectionRange &&

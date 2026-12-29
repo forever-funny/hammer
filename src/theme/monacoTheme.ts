@@ -4,6 +4,7 @@ import jsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import cssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker";
 import htmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker";
 import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
+import { registerMonacoLinkOpener } from "./monacoLinkOpener";
 import { getMonacoThemeName } from "./themeUtils";
 
 let initialized = false;
@@ -66,10 +67,15 @@ export function initMonaco() {
       "editor.lineHighlightBackground": "#F2EDE4",
       "editor.selectionBackground": "#CBE0FA",
       "editor.inactiveSelectionBackground": "#E1E9F4",
-      "editorLineNumber.foreground": "#B2A89B",
-      "editorLineNumber.activeForeground": "#5C544A",
+      "editor.selectionHighlightBackground": "#A6CCF859",
+      "editor.selectionHighlightBorder": "#3B6EC970",
+      "editor.wordHighlightBackground": "#8C82751C",
+      "editor.wordHighlightTextBackground": "#8C82751C",
+      "editor.wordHighlightStrongBackground": "#3B6EC91E",
+      "editorLineNumber.foreground": "#9E9487",
+      "editorLineNumber.activeForeground": "#4A433A",
       "editorCursor.foreground": "#3B6EC9",
-      "editorGutter.background": "#FAF8F4",
+      "editorGutter.background": "#F2EDE4",
       "editorWidget.background": "#F6F2EA",
       "editorWidget.foreground": "#2D2924",
       "editorWidget.border": "#D9D1C5",
@@ -131,10 +137,15 @@ export function initMonaco() {
       "editor.lineHighlightBackground": "#272421",
       "editor.selectionBackground": "#2C4773",
       "editor.inactiveSelectionBackground": "#293549",
-      "editorLineNumber.foreground": "#5C564E",
-      "editorLineNumber.activeForeground": "#B5AEA3",
+      "editor.selectionHighlightBackground": "#4A7EC74D",
+      "editor.selectionHighlightBorder": "#73A2F280",
+      "editor.wordHighlightBackground": "#B0A79A22",
+      "editor.wordHighlightTextBackground": "#B0A79A22",
+      "editor.wordHighlightStrongBackground": "#73A2F228",
+      "editorLineNumber.foreground": "#756E64",
+      "editorLineNumber.activeForeground": "#C8C1B6",
       "editorCursor.foreground": "#73A2F2",
-      "editorGutter.background": "#1D1B19",
+      "editorGutter.background": "#24211E",
       "editorWidget.background": "#282522",
       "editorWidget.foreground": "#D4CEC4",
       "editorWidget.border": "#46413B",
@@ -167,6 +178,8 @@ export function initMonaco() {
       "scrollbarSlider.hoverBackground": "#948B7F80",
     },
   });
+
+  registerMonacoLinkOpener();
 
   monaco.editor.setTheme(getMonacoThemeName(document.documentElement.dataset.theme));
 }

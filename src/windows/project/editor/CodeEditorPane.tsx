@@ -64,6 +64,7 @@ export interface EditorDocumentProps {
   currentText: string;
   markdownMode: "source" | "split" | "preview";
   languageOverride?: string;
+  wordWrapOverride?: boolean;
   bannerDismissed: boolean;
   deletedExternally: boolean;
   cursorLine: number;
@@ -76,6 +77,7 @@ export interface EditorDocumentProps {
   onChangeCursor: (line: number, col: number, scrollTop?: number) => void;
   onSave: () => Promise<boolean> | void;
   onSetMarkdownMode: (mode: "source" | "split" | "preview") => void;
+  onSetWordWrap?: (wordWrap: boolean) => void;
   onToggleSvgMode?: () => Promise<void> | void;
   onDismissFormatBanner: (permanently?: boolean) => Promise<void> | void;
   onOpenDiff?: () => void;
@@ -191,6 +193,7 @@ export const CodeEditorPane: React.FC<Props> = ({
   }, [langInfo.formatKind, doc.pathForDetect, doc.currentText]);
 
   const effectiveFormatKind: FormatKind | null = langInfo.formatKind ?? sniffedFormat;
+  const effectiveWordWrap = doc.wordWrapOverride ?? Boolean(settings?.wordWrap);
   // Hide toolbar format button for Markdown files (Ctrl+Alt+L & editor context menu remain available)
   const showFormatButton = Boolean(effectiveFormatKind) && !isMd && effectiveFormatKind !== "markdown";
   const canMinify = effectiveFormatKind === "json" || effectiveFormatKind === "xml";
@@ -303,7 +306,7 @@ export const CodeEditorPane: React.FC<Props> = ({
       const hasSel = Boolean(sel && !sel.isEmpty() && model);
 
       // Resolve `.editorconfig` indent_size first (F-FMT-12), falling back to global settings.tabSize
-      let effectiveTabSize = settings?.tabSize ?? 2;
+      let effectiveTabSize = settings?.tabSize ?? 4;
       try {
         const ec = await api.formatResolveIndent(docRef.current.scope, docRef.current.relPath);
         if (ec.indentSize && ec.indentSize > 0) {
@@ -683,7 +686,7 @@ export const CodeEditorPane: React.FC<Props> = ({
     const res = await formatDocument({
       kind: effectiveFormatKind,
       text,
-      tabSize: settings?.tabSize ?? 2,
+      tabSize: settings?.tabSize ?? 4,
     });
     if (!res.ok && res.error) {
       showFormatError(res.error);
@@ -720,16 +723,23 @@ export const CodeEditorPane: React.FC<Props> = ({
       automaticLayout: true,
       fontFamily: curSettings?.fontFamily,
       fontSize: curSettings?.fontSize ?? 15,
-      tabSize: curSettings?.tabSize ?? 2,
-      wordWrap: curSettings?.wordWrap ? "on" : "off",
+      tabSize: curSettings?.tabSize ?? 4,
+      wordWrap:
+        (docRef.current.wordWrapOverride ?? Boolean(curSettings?.wordWrap))
+          ? "on"
+          : "off",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       glyphMargin: false,
-      lineDecorationsWidth: 12,
+      lineNumbersMinChars: 3,
+      lineDecorationsWidth: 4,
       renderWhitespace: "selection",
       smoothScrolling: true,
       cursorBlinking: "smooth",
       contextmenu: false,
+      unicodeHighlight: {
+        ambiguousCharacters: Boolean(curSettings?.highlightAmbiguousCharacters),
+      },
       readOnly: docRef.current.content.readonly,
     });
 
@@ -965,17 +975,20 @@ export const CodeEditorPane: React.FC<Props> = ({
     }
   }, [monacoLang, modelUriStr]);
 
-  // Update settings, theme & readonly dynamically
+  // Update settings, theme, per-file wordWrap & readonly dynamically
   useEffect(() => {
     monaco.editor.setTheme(getMonacoThemeName(settings?.theme));
     editorRef.current?.updateOptions({
       fontFamily: settings?.fontFamily,
       fontSize: settings?.fontSize ?? 15,
-      tabSize: settings?.tabSize ?? 2,
-      wordWrap: settings?.wordWrap ? "on" : "off",
+      tabSize: settings?.tabSize ?? 4,
+      wordWrap: effectiveWordWrap ? "on" : "off",
+      unicodeHighlight: {
+        ambiguousCharacters: Boolean(settings?.highlightAmbiguousCharacters),
+      },
       readOnly: doc.content.readonly,
     });
-  }, [settings, doc.content.readonly]);
+  }, [settings, effectiveWordWrap, doc.content.readonly]);
 
   // Jump to pending line/column (from search or F4)
   useEffect(() => {
@@ -1120,6 +1133,7 @@ export const CodeEditorPane: React.FC<Props> = ({
         ? t("format.minify")
         : t("format.minifyJson");
 
+    const onSetWordWrap = doc.onSetWordWrap;
     const items: ContextMenuItem[] = [
       {
         id: "cut",
@@ -1149,6 +1163,20 @@ export const CodeEditorPane: React.FC<Props> = ({
         disabled: !model,
         onClick: handleSelectAll,
       },
+      ...(onSetWordWrap
+        ? [
+            { id: "sep-view", separator: true },
+            {
+              id: "toggle-word-wrap",
+              label: t("editor.wordWrap"),
+              checked: effectiveWordWrap,
+              onClick: () => {
+                onSetWordWrap(!effectiveWordWrap);
+                editor?.focus();
+              },
+            },
+          ]
+        : []),
       { id: "sep-format", separator: true },
       {
         id: "format-doc",
@@ -1244,9 +1272,11 @@ export const CodeEditorPane: React.FC<Props> = ({
   }, [
     editorContextMenu,
     doc.content.readonly,
+    doc.onSetWordWrap,
     doc.onCompareClipboard,
     doc.onOpenFileHistory,
     effectiveFormatKind,
+    effectiveWordWrap,
     showGitActions,
     blameOpen,
     handleCut,

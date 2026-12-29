@@ -22,6 +22,7 @@ import type {
   BranchItem,
   BranchesSnapshot,
   DeleteBranchResult,
+  TagItem,
 } from "@/ipc/types";
 import { getProjectStore, type ProjectStoreApi } from "@/stores/projectStoreFactory";
 import { type BranchesPopupAnchor, useWorkspaceStore } from "@/stores/workspaceStore";
@@ -45,6 +46,10 @@ type SubmenuEntry =
       danger?: boolean;
       onClick: () => void;
     };
+
+type SelectableItem =
+  | { key: string; kind: "branch"; branch: BranchItem }
+  | { key: string; kind: "tag"; tag: TagItem };
 
 export const BranchesPopup: React.FC<Props> = ({ store }) => {
   const open = useWorkspaceStore((s) => s.branchesPopupOpen);
@@ -255,6 +260,15 @@ const BranchesPopupInner: React.FC<{
     [qLower],
   );
 
+  const matchesTagQuery = useCallback(
+    (tg: TagItem) =>
+      !qLower ||
+      tg.name.toLowerCase().includes(qLower) ||
+      tg.sha.toLowerCase().includes(qLower) ||
+      tg.message.toLowerCase().includes(qLower),
+    [qLower],
+  );
+
   const allByName = useMemo(() => {
     const m = new Map<string, BranchItem>();
     for (const b of snap?.local ?? []) m.set(`local:${b.name}`, b);
@@ -299,6 +313,11 @@ const BranchesPopupInner: React.FC<{
     return [...map.entries()];
   }, [snap, matchesQuery]);
 
+  const tagList = useMemo(
+    () => (snap?.tags ?? []).filter(matchesTagQuery),
+    [snap, matchesTagQuery],
+  );
+
   const isGroupCollapsed = useCallback(
     (groupId: string) => (!qLower ? Boolean(collapsedGroups[groupId]) : false),
     [qLower, collapsedGroups],
@@ -317,8 +336,9 @@ const BranchesPopupInner: React.FC<{
       ids.push("remote");
       for (const [rm] of remoteGroups) ids.push(`remote:${rm}`);
     }
+    if (tagList.length > 0) ids.push("tags");
     return ids;
-  }, [favoriteList.length, recentList.length, localList.length, remoteGroups]);
+  }, [favoriteList.length, recentList.length, localList.length, remoteGroups, tagList.length]);
 
   const anyExpanded = allGroupIds.some((id) => !collapsedGroups[id]);
 
@@ -333,39 +353,42 @@ const BranchesPopupInner: React.FC<{
     }
   };
 
-  const flatSelectable = useMemo(() => {
-    const res: { key: string; branch: BranchItem }[] = [];
+  const flatSelectable = useMemo<SelectableItem[]>(() => {
+    const res: SelectableItem[] = [];
     if (!isGroupCollapsed("fav")) {
-      favoriteList.forEach((b) => res.push({ key: `fav:${b.fullRef}`, branch: b }));
+      favoriteList.forEach((b) => res.push({ key: `fav:${b.fullRef}`, kind: "branch", branch: b }));
     }
     if (!isGroupCollapsed("recent")) {
-      recentList.forEach((b) => res.push({ key: `rec:${b.fullRef}`, branch: b }));
+      recentList.forEach((b) => res.push({ key: `rec:${b.fullRef}`, kind: "branch", branch: b }));
     }
     if (!isGroupCollapsed("local")) {
-      localList.forEach((b) => res.push({ key: `loc:${b.fullRef}`, branch: b }));
+      localList.forEach((b) => res.push({ key: `loc:${b.fullRef}`, kind: "branch", branch: b }));
     }
     if (!isGroupCollapsed("remote")) {
       remoteGroups.forEach(([remoteName, list]) => {
         if (!isGroupCollapsed(`remote:${remoteName}`)) {
-          list.forEach((b) => res.push({ key: `rem:${b.fullRef}`, branch: b }));
+          list.forEach((b) => res.push({ key: `rem:${b.fullRef}`, kind: "branch", branch: b }));
         }
       });
     }
+    if (!isGroupCollapsed("tags")) {
+      tagList.forEach((tg) => res.push({ key: `tag:${tg.name}`, kind: "tag", tag: tg }));
+    }
     return res;
-  }, [favoriteList, recentList, localList, remoteGroups, isGroupCollapsed]);
+  }, [favoriteList, recentList, localList, remoteGroups, tagList, isGroupCollapsed]);
 
-  const activeSubmenuBranch = useMemo(() => {
+  const activeSubmenuItem = useMemo(() => {
     if (!activeSubmenuKey) return null;
-    return flatSelectable.find((x) => x.key === activeSubmenuKey)?.branch ?? null;
+    return flatSelectable.find((x) => x.key === activeSubmenuKey) ?? null;
   }, [activeSubmenuKey, flatSelectable]);
 
-  // Clear submenu if the active branch disappears (e.g. filtered out)
+  // Clear submenu if the active item disappears (e.g. filtered out)
   useEffect(() => {
-    if (activeSubmenuKey && !activeSubmenuBranch) {
+    if (activeSubmenuKey && !activeSubmenuItem) {
       setActiveSubmenuKey(null);
       setSubmenuFocusIdx(-1);
     }
-  }, [activeSubmenuKey, activeSubmenuBranch]);
+  }, [activeSubmenuKey, activeSubmenuItem]);
 
   // Compute main popover anchored style (directly beneath TitleBar branch button or above StatusBar)
   const popoverStyle = useMemo<React.CSSProperties>(() => {
@@ -453,11 +476,11 @@ const BranchesPopupInner: React.FC<{
 
   useLayoutEffect(() => {
     recomputeSubmenuPos();
-  }, [recomputeSubmenuPos, activeSubmenuBranch, viewportTick, collapsedGroups, query]);
+  }, [recomputeSubmenuPos, activeSubmenuItem, viewportTick, collapsedGroups, query]);
 
   // Refine submenu clamping once its actual DOM dimensions are measured
   useLayoutEffect(() => {
-    if (!activeSubmenuBranch || !submenuRef.current || !popoverRef.current || !submenuPos) return;
+    if (!activeSubmenuItem || !submenuRef.current || !popoverRef.current || !submenuPos) return;
     const winW = window.innerWidth;
     const winH = window.innerHeight;
     const popRect = popoverRef.current.getBoundingClientRect();
@@ -483,7 +506,7 @@ const BranchesPopupInner: React.FC<{
     if (nextLeft !== submenuPos.left || nextTop !== submenuPos.top || nextSide !== submenuPos.side) {
       setSubmenuPos({ left: nextLeft, top: nextTop, side: nextSide });
     }
-  }, [activeSubmenuBranch, submenuPos]);
+  }, [activeSubmenuItem, submenuPos]);
 
   const handleCheckout = useCallback(
     async (
@@ -670,12 +693,99 @@ const BranchesPopupInner: React.FC<{
     [projectId, currentBranch, setCompareModal, onClose],
   );
 
+  const handlePushTag = useCallback(
+    async (tagName: string) => {
+      const rem = snap?.remotes[0]?.name;
+      if (!rem) return;
+      try {
+        await api.gitTagPush(projectId, rem, tagName);
+        useNotifications.getState().push("success", `已推送标签 ${tagName} 到 ${rem}`);
+      } catch (err) {
+        const ae = parseAppError(err);
+        useNotifications.getState().push("error", ae.message, ae.detail ?? undefined);
+      }
+    },
+    [projectId, snap],
+  );
+
+  const handleDeleteTag = useCallback(
+    async (tagName: string) => {
+      if (!window.confirm(`确定删除本地标签「${tagName}」吗？`)) return;
+      try {
+        await api.gitTagDelete(projectId, tagName);
+        setActiveSubmenuKey(null);
+        useNotifications.getState().push("info", `已删除标签 ${tagName}`);
+        await loadBranches();
+      } catch (err) {
+        const ae = parseAppError(err);
+        useNotifications.getState().push("error", ae.message, ae.detail ?? undefined);
+      }
+    },
+    [projectId, loadBranches],
+  );
+
   // Build JetBrains-style grouped vertical action items for the adjacent right-side submenu
   const submenuEntries = useMemo<SubmenuEntry[]>(() => {
-    const b = activeSubmenuBranch;
-    if (!b) return [];
+    if (!activeSubmenuItem) return [];
     const cur = currentBranch;
     const entries: SubmenuEntry[] = [];
+
+    if (activeSubmenuItem.kind === "tag") {
+      const tg = activeSubmenuItem.tag;
+      entries.push({
+        kind: "action",
+        id: "checkout",
+        label: t("branches.checkout"),
+        onClick: () => void handleCheckout(tg.name, false, true),
+      });
+      entries.push({
+        kind: "action",
+        id: "new-branch",
+        label: `从 '${tg.name}' 新建分支…`,
+        onClick: () => {
+          setActiveSubmenuKey(null);
+          setCreateModal({ startPoint: tg.name });
+          setNewBranchName("");
+          setNewBranchCheckout(true);
+        },
+      });
+
+      entries.push({ kind: "sep", id: "sep-compare" });
+      entries.push({
+        kind: "action",
+        id: "compare-current",
+        label: `与 '${cur}' 比较`,
+        onClick: () => void handleCompare(tg.name, false),
+      });
+      entries.push({
+        kind: "action",
+        id: "diff-worktree",
+        label: "显示与工作树的差异",
+        onClick: () => void handleCompare(tg.name, true),
+      });
+
+      entries.push({ kind: "sep", id: "sep-manage" });
+      const firstRemote = snap?.remotes[0]?.name;
+      if (firstRemote) {
+        entries.push({
+          kind: "action",
+          id: "push-tag",
+          label: `${t("branches.pushTag")}到 '${firstRemote}'`,
+          onClick: () => void handlePushTag(tg.name),
+        });
+      }
+      entries.push({
+        kind: "action",
+        id: "delete",
+        label: t("branches.delete"),
+        shortcut: "Delete",
+        danger: true,
+        onClick: () => void handleDeleteTag(tg.name),
+      });
+      return entries;
+    }
+
+    const b = activeSubmenuItem.branch;
 
     // Group 1: Checkout / New branch / Checkout & Rebase
     if (!b.isCurrent) {
@@ -787,8 +897,9 @@ const BranchesPopupInner: React.FC<{
 
     return entries;
   }, [
-    activeSubmenuBranch,
+    activeSubmenuItem,
     currentBranch,
+    snap?.remotes,
     t,
     handleCheckout,
     handleCheckoutAndRebase,
@@ -796,6 +907,8 @@ const BranchesPopupInner: React.FC<{
     handleRebase,
     handleMerge,
     handleDeleteBranch,
+    handlePushTag,
+    handleDeleteTag,
     onClose,
     setUpdateDialogOpen,
     setPushDialogOpen,
@@ -871,12 +984,16 @@ const BranchesPopupInner: React.FC<{
       setSubmenuFocusIdx(-1);
     } else if (
       e.key === "Delete" &&
-      activeSubmenuBranch &&
-      !activeSubmenuBranch.isCurrent &&
+      activeSubmenuItem &&
       document.activeElement !== searchRef.current
     ) {
-      e.preventDefault();
-      void handleDeleteBranch(activeSubmenuBranch, false);
+      if (activeSubmenuItem.kind === "branch" && !activeSubmenuItem.branch.isCurrent) {
+        e.preventDefault();
+        void handleDeleteBranch(activeSubmenuItem.branch, false);
+      } else if (activeSubmenuItem.kind === "tag") {
+        e.preventDefault();
+        void handleDeleteTag(activeSubmenuItem.tag.name);
+      }
     }
   };
 
@@ -995,6 +1112,96 @@ const BranchesPopupInner: React.FC<{
               {b.upstream}
             </span>
           )}
+          <ChevronRight size={13} color="var(--text-muted)" />
+        </div>
+      </div>
+    );
+  };
+
+  const renderTagRow = (key: string, tg: TagItem) => {
+    const isSelected = selectedBranchKey === key || activeSubmenuKey === key;
+    const isDetachedAtTag = Boolean(
+      snap?.isDetached &&
+        snap.headSha &&
+        tg.sha &&
+        (snap.headSha === tg.sha ||
+          snap.headSha.startsWith(tg.sha) ||
+          tg.sha.startsWith(snap.headSha)),
+    );
+    const tooltip = tg.message ? `${tg.name} (${tg.sha}) — ${tg.message}` : `${tg.name} (${tg.sha})`;
+
+    return (
+      <div
+        key={key}
+        ref={(el) => {
+          if (el) rowElsRef.current.set(key, el);
+          else rowElsRef.current.delete(key);
+        }}
+        className={`hm-branch-row${isSelected ? " selected" : ""}`}
+        style={{ paddingLeft: 16 }}
+        onMouseEnter={() => {
+          setSelectedBranchKey(key);
+          if (activeSubmenuKey && activeSubmenuKey !== key) {
+            clearHoverTimer();
+            hoverSwitchTimerRef.current = setTimeout(() => {
+              setActiveSubmenuKey(key);
+              setSubmenuFocusIdx(-1);
+            }, 90);
+          }
+        }}
+        onClick={() => {
+          clearHoverTimer();
+          setSelectedBranchKey(key);
+          if (activeSubmenuKey === key) {
+            setActiveSubmenuKey(null);
+            setSubmenuFocusIdx(-1);
+          } else {
+            setActiveSubmenuKey(key);
+            setSubmenuFocusIdx(-1);
+          }
+        }}
+        onDoubleClick={() => {
+          void handleCheckout(tg.name, false, true);
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+          <Tag
+            size={13}
+            color={isDetachedAtTag ? "var(--accent)" : "var(--warning)"}
+            style={{ flexShrink: 0 }}
+          />
+          <span
+            style={{
+              fontWeight: isDetachedAtTag ? 600 : 400,
+              color: isDetachedAtTag ? "var(--text-bright)" : undefined,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+            title={tooltip}
+          >
+            {tg.name}
+          </span>
+          {isDetachedAtTag && (
+            <span
+              style={{
+                fontSize: 10,
+                padding: "0 5px",
+                borderRadius: 4,
+                background: "var(--accent-soft)",
+                color: "var(--accent)",
+                flexShrink: 0,
+              }}
+            >
+              {t("branches.currentBadge")}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0, fontSize: 11 }}>
+          <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+            {tg.sha}
+          </span>
           <ChevronRight size={13} color="var(--text-muted)" />
         </div>
       </div>
@@ -1233,13 +1440,34 @@ const BranchesPopupInner: React.FC<{
                     })}
                 </div>
               )}
+
+              {tagList.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    className="hm-branch-group-hdr"
+                    onClick={() => toggleGroup("tags")}
+                  >
+                    {isGroupCollapsed("tags") ? (
+                      <ChevronRight size={12} />
+                    ) : (
+                      <ChevronDown size={12} />
+                    )}
+                    <span>
+                      {t("branches.tagsGroup")} ({tagList.length})
+                    </span>
+                  </button>
+                  {!isGroupCollapsed("tags") &&
+                    tagList.map((tg) => renderTagRow(`tag:${tg.name}`, tg))}
+                </div>
+              )}
             </>
           )}
         </div>
       </div>
 
-      {/* Adjacent Right-Side Cascading Branch Action Submenu (JetBrains style) */}
-      {activeSubmenuBranch && submenuPos && (
+      {/* Adjacent Right-Side Cascading Branch/Tag Action Submenu (JetBrains style) */}
+      {activeSubmenuItem && submenuPos && (
         <div
           ref={submenuRef}
           className="hm-branches-submenu"
@@ -1415,18 +1643,31 @@ const BranchesPopupInner: React.FC<{
                 }}
               />
               {snap && snap.tags.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  {snap.tags.slice(0, 12).map((tg) => (
-                    <button
-                      key={tg.name}
-                      type="button"
-                      className="hm-btn"
-                      style={{ height: 22, fontSize: 11 }}
-                      onClick={() => setCheckoutRevInput(tg.name)}
-                    >
-                      {tg.name}
-                    </button>
-                  ))}
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 4,
+                    maxHeight: 160,
+                    overflowY: "auto",
+                  }}
+                >
+                  {snap.tags
+                    .filter((tg) => {
+                      const q = checkoutRevInput.trim().toLowerCase();
+                      return !q || tg.name.toLowerCase().includes(q);
+                    })
+                    .map((tg) => (
+                      <button
+                        key={tg.name}
+                        type="button"
+                        className="hm-btn"
+                        style={{ height: 22, fontSize: 11 }}
+                        onClick={() => setCheckoutRevInput(tg.name)}
+                      >
+                        {tg.name}
+                      </button>
+                    ))}
                 </div>
               )}
             </div>
@@ -1579,21 +1820,23 @@ const BranchesPopupInner: React.FC<{
                         )}
                       </div>
                       <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="hm-btn"
+                          style={{ height: 22, fontSize: 11 }}
+                          onClick={() => {
+                            setTagsModalOpen(false);
+                            void handleCheckout(tg.name, false, true);
+                          }}
+                        >
+                          {t("branches.checkout")}
+                        </button>
                         {(snap?.remotes ?? []).length > 0 && (
                           <button
                             type="button"
                             className="hm-btn"
                             style={{ height: 22, fontSize: 11 }}
-                            onClick={async () => {
-                              try {
-                                const rem = snap!.remotes[0].name;
-                                await api.gitTagPush(projectId, rem, tg.name);
-                                useNotifications.getState().push("success", `已推送标签 ${tg.name} 到 ${rem}`);
-                              } catch (err) {
-                                const ae = parseAppError(err);
-                                useNotifications.getState().push("error", ae.message, ae.detail ?? undefined);
-                              }
-                            }}
+                            onClick={() => void handlePushTag(tg.name)}
                           >
                             {t("branches.pushTag")}
                           </button>
@@ -1602,17 +1845,7 @@ const BranchesPopupInner: React.FC<{
                           type="button"
                           className="hm-btn hm-btn-danger"
                           style={{ height: 22, fontSize: 11 }}
-                          onClick={async () => {
-                            if (!window.confirm(`确定删除本地标签「${tg.name}」吗？`)) return;
-                            try {
-                              await api.gitTagDelete(projectId, tg.name);
-                              useNotifications.getState().push("info", `已删除标签 ${tg.name}`);
-                              await loadBranches();
-                            } catch (err) {
-                              const ae = parseAppError(err);
-                              useNotifications.getState().push("error", ae.message, ae.detail ?? undefined);
-                            }
-                          }}
+                          onClick={() => void handleDeleteTag(tg.name)}
                         >
                           {t("common.delete")}
                         </button>

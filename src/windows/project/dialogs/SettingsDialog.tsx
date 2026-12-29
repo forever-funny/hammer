@@ -124,6 +124,23 @@ export const SettingsDialog: React.FC = () => {
             <span>{t("settings.wordWrap")}</span>
           </label>
 
+          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.highlightAmbiguousCharacters)}
+                onChange={(e) =>
+                  setDraft({ ...draft, highlightAmbiguousCharacters: e.target.checked })
+                }
+                style={{ accentColor: "var(--accent)" }}
+              />
+              <span>{t("settings.highlightAmbiguousCharacters")}</span>
+            </label>
+            <div style={{ fontSize: 11.5, color: "var(--text-muted)", paddingLeft: 22, lineHeight: 1.45 }}>
+              {t("settings.highlightAmbiguousCharactersDesc")}
+            </div>
+          </div>
+
           <div
             style={{
               display: "grid",
@@ -172,7 +189,7 @@ export const SettingsDialog: React.FC = () => {
                 min={2}
                 max={8}
                 value={draft.tabSize}
-                onChange={(e) => setDraft({ ...draft, tabSize: Number(e.target.value) || 2 })}
+                onChange={(e) => setDraft({ ...draft, tabSize: Number(e.target.value) || 4 })}
               />
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>

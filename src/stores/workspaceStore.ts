@@ -12,6 +12,12 @@ import {
 } from "@/ipc/types";
 import { applyDocumentTheme, applyDocumentUiFontSize } from "@/theme/themeUtils";
 import { useAppConfigStore } from "./appConfigStore";
+import {
+  makeLooseTabKey,
+  makeProjectTabKey,
+  useGlobalTabsStore,
+  type GlobalTab,
+} from "./globalTabsStore";
 import { useLooseFileStore } from "./looseFileStore";
 import { useNotifications } from "./notifications";
 import {
@@ -98,8 +104,14 @@ interface WorkspaceStoreState {
 
   activateEntry: (
     entry: EntryRef | null,
-    opts?: { openFileRelPath?: string; forceExpand?: boolean },
+    opts?: {
+      openFileRelPath?: string;
+      activateTabId?: string;
+      forceExpand?: boolean;
+    },
   ) => Promise<void>;
+  activateGlobalTab: (key: string) => Promise<void>;
+  closeGlobalTabs: (keys: string[]) => Promise<void>;
   handleOpenResults: (results: OpenResult[]) => Promise<void>;
   openPaths: (paths: string[]) => Promise<void>;
   pickFolder: () => Promise<void>;
@@ -212,6 +224,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         initialized: true,
       });
 
+      useGlobalTabsStore.getState().hydrateFromStorage(ws);
+
       if (pending.length > 0) {
         await get().handleOpenResults(pending);
       }
@@ -238,6 +252,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       }
       return { workspace: ws, expandedProjectId: nextExpanded };
     });
+    useGlobalTabsStore.getState().pruneMissingEntries(ws);
   },
 
   setLeftPanel: (panel) => {
@@ -325,6 +340,15 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       const store = getOrCreateProjectStore(pid);
       await store.getState().init();
 
+      let tabAlreadyActivated = false;
+      if (
+        opts?.activateTabId &&
+        store.getState().tabs.some((t) => t.id === opts.activateTabId)
+      ) {
+        store.getState().setActiveTab(opts.activateTabId);
+        tabAlreadyActivated = true;
+      }
+
       const info = store.getState().projectInfo;
       const gitOk = computeGitAvailable({
         gitEnv: useAppConfigStore.getState().gitEnv,
@@ -339,7 +363,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         activeStoreVersion: s.activeStoreVersion + 1,
       }));
 
-      if (opts?.openFileRelPath) {
+      if (opts?.openFileRelPath && !tabAlreadyActivated) {
         await store.getState().openFile(opts.openFileRelPath);
       }
       return;
@@ -357,6 +381,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         return;
       }
 
+      useGlobalTabsStore.getState().upsertLooseTab(fid);
+
       set((s) => ({
         workspace: { ...s.workspace, active: entry },
         leftPanel: s.leftPanel === "commit" ? "sidebar" : s.leftPanel,
@@ -371,6 +397,143 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
             path: meta.path,
             temporary: Boolean(meta.temporary),
           });
+      }
+    }
+  },
+
+  activateGlobalTab: async (key) => {
+    const tab = useGlobalTabsStore.getState().tabs.find((t) => t.key === key);
+    if (!tab) return;
+
+    const curActive = get().workspace.active;
+    if (tab.kind === "looseFile") {
+      if (isProjectRef(curActive)) {
+        const prevStore = getProjectStore(curActive.project);
+        if (prevStore?.getState().hasUnsavedChanges()) {
+          void prevStore.getState().flushPendingEdits();
+        }
+      } else if (isFileRef(curActive) && curActive.file !== tab.fileId) {
+        void useLooseFileStore.getState().flushDraft(curActive.file);
+      }
+      await get().activateEntry({ file: tab.fileId });
+      return;
+    }
+
+    if (isFileRef(curActive)) {
+      void useLooseFileStore.getState().flushDraft(curActive.file);
+    } else if (isProjectRef(curActive) && curActive.project !== tab.projectId) {
+      const prevStore = getProjectStore(curActive.project);
+      if (prevStore?.getState().hasUnsavedChanges()) {
+        void prevStore.getState().flushPendingEdits();
+      }
+    }
+
+    const existingStore = getProjectStore(tab.projectId);
+    const sameProject =
+      isProjectRef(curActive) && curActive.project === tab.projectId;
+    if (sameProject && existingStore) {
+      if (existingStore.getState().tabs.some((t) => t.id === tab.tabId)) {
+        existingStore.getState().setActiveTab(tab.tabId);
+      } else if (tab.tabKind === "file") {
+        await existingStore.getState().openFile(tab.relPath);
+      }
+      return;
+    }
+
+    await get().activateEntry(
+      { project: tab.projectId },
+      {
+        activateTabId: tab.tabId,
+        openFileRelPath: tab.tabKind === "file" ? tab.relPath : undefined,
+        forceExpand: true,
+      },
+    );
+  },
+
+  closeGlobalTabs: async (keys) => {
+    if (keys.length === 0) return;
+    const keySet = new Set(keys);
+    const allTabs = useGlobalTabsStore.getState().tabs;
+    const targetTabs = allTabs.filter((t) => keySet.has(t.key));
+    if (targetTabs.length === 0) return;
+
+    const curActive = get().workspace.active;
+    let currentActiveKey: string | null = null;
+    if (isFileRef(curActive)) {
+      currentActiveKey = makeLooseTabKey(curActive.file);
+    } else if (isProjectRef(curActive)) {
+      const curStore = getProjectStore(curActive.project);
+      const curTabId = curStore?.getState().activeTabId ?? null;
+      if (curTabId) {
+        currentActiveKey = makeProjectTabKey(curActive.project, curTabId);
+      }
+    }
+
+    const closingActive = Boolean(currentActiveKey && keySet.has(currentActiveKey));
+
+    let fallbackTab: GlobalTab | null = null;
+    if (closingActive) {
+      const anchorIdx = allTabs.findIndex((t) => t.key === currentActiveKey);
+      const remaining = allTabs.filter((t) => !keySet.has(t.key));
+      if (remaining.length > 0) {
+        fallbackTab =
+          remaining[Math.min(Math.max(anchorIdx, 0), remaining.length - 1)];
+      }
+    }
+
+    const dirtyByProject = new Map<string, string[]>();
+
+    for (const tab of targetTabs) {
+      if (tab.kind === "looseFile") {
+        void useLooseFileStore.getState().flushDraft(tab.fileId);
+        useGlobalTabsStore.getState().removeLooseTab(tab.fileId);
+      } else {
+        const store = getProjectStore(tab.projectId);
+        if (!store) {
+          useGlobalTabsStore.getState().removeProjectTab(tab.projectId, tab.tabId);
+          continue;
+        }
+        const liveTab = store.getState().tabs.find((x) => x.id === tab.tabId);
+        if (!liveTab) {
+          useGlobalTabsStore.getState().removeProjectTab(tab.projectId, tab.tabId);
+          continue;
+        }
+        const isDirty =
+          liveTab.kind === "file" &&
+          liveTab.content?.kind === "text" &&
+          liveTab.currentText !== liveTab.savedText;
+        if (isDirty) {
+          const list = dirtyByProject.get(tab.projectId) ?? [];
+          list.push(tab.tabId);
+          dirtyByProject.set(tab.projectId, list);
+        } else {
+          store.getState().forceCloseTab(tab.tabId);
+        }
+      }
+    }
+
+    if (dirtyByProject.size > 0) {
+      const firstDirty = dirtyByProject.entries().next().value;
+      if (firstDirty) {
+        const [dirtyProjectId, dirtyTabIds] = firstDirty;
+        const activeNow = get().workspace.active;
+        if (!isProjectRef(activeNow) || activeNow.project !== dirtyProjectId) {
+          await get().activateEntry(
+            { project: dirtyProjectId },
+            { forceExpand: true },
+          );
+        }
+        const dirtyStore = getProjectStore(dirtyProjectId);
+        dirtyStore?.getState().requestCloseTabs(dirtyTabIds);
+      }
+      return;
+    }
+
+    if (closingActive) {
+      if (fallbackTab) {
+        await get().activateGlobalTab(fallbackTab.key);
+      } else if (isFileRef(get().workspace.active)) {
+        await get().activateEntry(null);
       }
     }
   },
@@ -427,6 +590,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     // Refresh workspace snapshot so newly added entries are in state before activating
     const latestWs = await api.workspaceGet();
     set({ workspace: latestWs });
+
+    for (const r of results) {
+      if (r.kind === "looseFile") {
+        useGlobalTabsStore.getState().upsertLooseTab(r.id);
+      }
+    }
 
     if (lastProject) {
       await get().activateEntry(
@@ -522,6 +691,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         if (!ok) return;
       }
       destroyProjectStore(entry.project);
+      useGlobalTabsStore.getState().removeProjectTabs(entry.project);
     } else if (isFileRef(entry)) {
       const meta = get().workspace.files.find((f) => f.id === entry.file);
       if (useLooseFileStore.getState().isDirty(entry.file)) {
@@ -532,6 +702,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         if (!ok) return;
       }
       useLooseFileStore.getState().removeSession(entry.file);
+      useGlobalTabsStore.getState().removeLooseTab(entry.file);
     }
 
     try {
@@ -627,6 +798,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     }
     try {
       destroyProjectStore(projectId);
+      useGlobalTabsStore.getState().removeProjectTabs(projectId);
       const nextEntry = await api.projectOpenRepoRoot(projectId);
       const ws = await api.workspaceGet();
       set({ workspace: ws });
@@ -823,6 +995,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   handleProjectUnloaded: (projectId) => {
     destroyProjectStore(projectId);
+    useGlobalTabsStore.getState().removeProjectDiffTabs(projectId);
   },
 }));
 

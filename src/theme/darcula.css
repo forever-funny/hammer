@@ -854,6 +854,11 @@ body,
   overflow: hidden;
 }
 
+/* Visually distinguish Monaco line-number gutter from code canvas & horizontal scrollbar */
+.monaco-editor .margin {
+  border-right: 1px solid var(--border-subtle);
+}
+
 /* Monaco Gutter Diff Markers (F-ED-08) */
 .hm-gutter-added {
   border-left: 3px solid var(--gutter-added);

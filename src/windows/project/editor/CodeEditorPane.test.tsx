@@ -37,6 +37,7 @@ const {
     lastCreateOptions: null as Record<string, unknown> | null,
     executeEdits: vi.fn(),
     pushUndoStop: vi.fn(),
+    updateOptions: vi.fn(),
   };
 
   const disposable = { dispose: vi.fn() };
@@ -75,7 +76,7 @@ const {
     getValue: () => mockState.text,
     getSelection: () => mockState.selection,
     getSelections: () => (mockState.selection ? [mockState.selection] : []),
-    updateOptions: vi.fn(),
+    updateOptions: mockState.updateOptions,
     focus: vi.fn(),
     dispose: vi.fn(),
     addCommand: vi.fn(),
@@ -204,6 +205,7 @@ describe("CodeEditorPane action bar docking and Markdown format visibility", () 
     mockState.lastCreateOptions = null;
     mockState.executeEdits.mockReset();
     mockState.pushUndoStop.mockReset();
+    mockState.updateOptions.mockReset();
     readTextMock.mockReset().mockResolvedValue("clipboard-data");
     writeTextMock.mockReset().mockResolvedValue(undefined);
   });
@@ -297,6 +299,13 @@ describe("CodeEditorPane action bar docking and Markdown format visibility", () 
     );
 
     expect(mockState.lastCreateOptions?.contextmenu).toBe(false);
+    expect(mockState.lastCreateOptions?.glyphMargin).toBe(false);
+    expect(mockState.lastCreateOptions?.lineNumbersMinChars).toBe(3);
+    expect(mockState.lastCreateOptions?.lineDecorationsWidth).toBe(4);
+    expect(mockState.lastCreateOptions?.tabSize).toBe(4);
+    expect(mockState.lastCreateOptions?.unicodeHighlight).toEqual({
+      ambiguousCharacters: false,
+    });
     expect(mockState.contextMenuHandler).not.toBeNull();
 
     // Open Hammer custom context menu
@@ -317,7 +326,7 @@ describe("CodeEditorPane action bar docking and Markdown format visibility", () 
     expect(screen.queryByText("Git 追溯 (Annotate)")).not.toBeInTheDocument();
     expect(screen.queryByText("显示历史记录")).not.toBeInTheDocument();
 
-    // Format selected JSON snippet in place
+    // Format selected JSON snippet in place (uses default tabSize = 4)
     fireEvent.click(screen.getByText("格式化选中内容"));
     await waitFor(() => {
       expect(mockState.executeEdits).toHaveBeenCalledWith(
@@ -325,7 +334,7 @@ describe("CodeEditorPane action bar docking and Markdown format visibility", () 
         expect.arrayContaining([
           expect.objectContaining({
             range: mockState.selection,
-            text: '{\n  "v": "2.7.7",\n  "items": [\n    1,\n    2\n  ]\n}',
+            text: '{\n    "v": "2.7.7",\n    "items": [\n        1,\n        2\n    ]\n}',
           }),
         ]),
       );
@@ -483,5 +492,85 @@ describe("CodeEditorPane action bar docking and Markdown format visibility", () 
     });
     fireEvent.click(await screen.findByText("URL 解码"));
     expect(mockState.executeEdits).not.toHaveBeenCalled();
+  });
+
+  it("toggles per-file word wrap via right-click context menu without affecting other files", async () => {
+    const onSetWordWrap = vi.fn();
+    const { rerender } = render(
+      <CodeEditorPane
+        doc={makeDoc({
+          pathForDetect: "packets.txt",
+          modelUri: { toString: () => "hammer://loose/f5/packets.txt" } as unknown as monaco.Uri,
+          currentText: "long line",
+          onSetWordWrap,
+        })}
+        formatTriggerNonce={0}
+      />,
+    );
+
+    expect(mockState.lastCreateOptions?.wordWrap).toBe("off");
+
+    mockState.contextMenuHandler?.({
+      event: {
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        browserEvent: { clientX: 180, clientY: 140 },
+      },
+      target: { position: { lineNumber: 1, column: 1 } },
+    });
+
+    const wrapBtn = (await screen.findByText("自动换行")).closest("button");
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(wrapBtn!);
+    expect(onSetWordWrap).toHaveBeenCalledWith(true);
+
+    // Rerender current file with wordWrapOverride = true
+    mockState.updateOptions.mockReset();
+    rerender(
+      <CodeEditorPane
+        doc={makeDoc({
+          pathForDetect: "packets.txt",
+          modelUri: { toString: () => "hammer://loose/f5/packets.txt" } as unknown as monaco.Uri,
+          currentText: "long line",
+          wordWrapOverride: true,
+          onSetWordWrap,
+        })}
+        formatTriggerNonce={0}
+      />,
+    );
+    expect(mockState.updateOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ wordWrap: "on" }),
+    );
+
+    mockState.contextMenuHandler?.({
+      event: {
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        browserEvent: { clientX: 180, clientY: 140 },
+      },
+      target: { position: { lineNumber: 1, column: 1 } },
+    });
+    const checkedWrapBtn = (await screen.findByText("自动换行")).closest("button");
+    expect(checkedWrapBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(checkedWrapBtn!);
+    expect(onSetWordWrap).toHaveBeenCalledWith(false);
+
+    // Switching to another file without override reverts Monaco to global default ("off")
+    mockState.updateOptions.mockReset();
+    rerender(
+      <CodeEditorPane
+        doc={makeDoc({
+          pathForDetect: "other.txt",
+          modelUri: { toString: () => "hammer://loose/f6/other.txt" } as unknown as monaco.Uri,
+          currentText: "other",
+          wordWrapOverride: undefined,
+          onSetWordWrap,
+        })}
+        formatTriggerNonce={0}
+      />,
+    );
+    expect(mockState.updateOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ wordWrap: "off" }),
+    );
   });
 });

@@ -205,10 +205,16 @@ const ThreeWayMergeInner: React.FC<{ store: ProjectStoreApi }> = ({ store }) => 
       automaticLayout: true,
       fontFamily: settings?.fontFamily,
       fontSize: settings?.fontSize ?? 14,
-      tabSize: settings?.tabSize ?? 2,
+      tabSize: settings?.tabSize ?? 4,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
+      glyphMargin: false,
+      lineNumbersMinChars: 3,
+      lineDecorationsWidth: 4,
       wordWrap: "off",
+      unicodeHighlight: {
+        ambiguousCharacters: Boolean(settings?.highlightAmbiguousCharacters),
+      },
     };
 
     const oursEd = monaco.editor.create(oursHostRef.current, {
@@ -272,7 +278,7 @@ const ThreeWayMergeInner: React.FC<{ store: ProjectStoreApi }> = ({ store }) => 
       resultEdRef.current = null;
       theirsEdRef.current = null;
     };
-  }, [versions, monacoLang, settings?.theme, settings?.fontFamily, settings?.fontSize, settings?.tabSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [versions, monacoLang, settings?.theme, settings?.fontFamily, settings?.fontSize, settings?.tabSize, settings?.highlightAmbiguousCharacters]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!relPath) return null;
 

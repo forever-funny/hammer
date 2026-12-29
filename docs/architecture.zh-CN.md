@@ -229,7 +229,8 @@ hammer/
 ## 6. 前端架构 (`src/`)
 
 ### 6.1 状态管理
-- **`workspaceStore`**：维护全局侧栏条目、当前 `EntryRef`、手风琴展开的项目 ID、全局弹窗，以及作为 Git 显隐唯一真源的 `computeGitAvailable()`。
+- **`workspaceStore`**：维护全局侧栏条目、当前 `EntryRef`、手风琴展开的项目 ID、跨项目/独立文件的全局标签切换与关闭、全局弹窗，以及作为 Git 显隐唯一真源的 `computeGitAvailable()`。
+- **`globalTabsStore`**：维护跨所有项目（文件与 Diff）及独立/临时文件的统一顶部标签页顺序，在 `EditorTabsBar` 中同栏展示，支持同名消歧与 `localStorage` 文件标签持久化。
 - **`projectStoreFactory`**：基于 `zustand/vanilla` 维护 `Map<ProjectId, StoreApi<ProjectInstanceState>>`。每个已加载项目拥有完全隔离的标签页、文件树状态、Git 状态、提交面板勾选与部分 hunk 状态、控制台环形缓冲（上限 300 条）、底部面板尺寸及弹窗状态。项目卸载时销毁对应 store 并释放其 Monaco model。
 - **`looseFileStore`**：管理独立文件与临时草稿的会话、草稿同步、外部冲突及 UI 状态持久化。
 - **`appConfigStore`**：保存 `AppSettings`、`GitEnv`、提交历史、状态栏临时消息，以及 Git 缺失/过旧提示状态。

@@ -19,6 +19,7 @@ import {
 } from "@/windows/project/editor/monacoModels";
 import { useAppConfigStore } from "./appConfigStore";
 import { useDirtyRegistry } from "./dirtyRegistry";
+import { useGlobalTabsStore } from "./globalTabsStore";
 import { useNotifications } from "./notifications";
 
 export interface FileTab {
@@ -35,6 +36,7 @@ export interface FileTab {
   eol: string;
   mtimeMs: number;
   languageOverride?: string;
+  wordWrapOverride?: boolean;
   markdownMode: "source" | "split" | "preview";
   markdownModeCustomized?: boolean;
   svgAsSource: boolean;
@@ -208,6 +210,7 @@ export interface ProjectInstanceState {
   saveAllTabs: (opts?: { silent?: boolean }) => Promise<boolean>;
   flushPendingEdits: () => Promise<boolean>;
   setTabLanguage: (tabId: string, langId: string) => void;
+  setTabWordWrap: (tabId: string, wordWrap: boolean) => void;
   setTabEol: (tabId: string, eol: "LF" | "CRLF") => void;
   setTabMarkdownMode: (
     tabId: string,
@@ -669,6 +672,13 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
                 )
               : s.tabs,
           }));
+          useGlobalTabsStore.getState().upsertProjectTab({
+            projectId,
+            tabId,
+            tabKind: "file",
+            relPath: cleanRel,
+            title: existing.title,
+          });
           get().persistUi();
           return;
         }
@@ -705,6 +715,13 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
             activeTabId: tabId,
             selectedTreeNode: { relPath: cleanRel, isDir: false },
           }));
+          useGlobalTabsStore.getState().upsertProjectTab({
+            projectId,
+            tabId,
+            tabKind: "file",
+            relPath: cleanRel,
+            title,
+          });
         }
 
         try {
@@ -812,6 +829,13 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
                 : t,
             ),
           }));
+          useGlobalTabsStore.getState().upsertProjectTab({
+            projectId,
+            tabId,
+            tabKind: "diff",
+            relPath: cleanRel,
+            title: title ?? existing.title,
+          });
           return;
         }
 
@@ -832,6 +856,13 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
           revisionNonce: 1,
         };
         set((s) => ({ tabs: [...s.tabs, diffTab], activeTabId: tabId }));
+        useGlobalTabsStore.getState().upsertProjectTab({
+          projectId,
+          tabId,
+          tabKind: "diff",
+          relPath: cleanRel,
+          title: diffTab.title,
+        });
       },
 
       setActiveTab: (tabId) => {
@@ -922,6 +953,7 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
           return { tabs: nextTabs, activeTabId: nextActive };
         });
         syncDirtyState();
+        useGlobalTabsStore.getState().removeProjectTab(projectId, tabId);
         get().persistUi();
       },
 
@@ -1157,6 +1189,16 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
           ),
         }));
         get().persistUi();
+      },
+
+      setTabWordWrap: (tabId, wordWrap) => {
+        set((s) => ({
+          tabs: s.tabs.map((t) =>
+            t.id === tabId && t.kind === "file"
+              ? { ...t, wordWrapOverride: wordWrap }
+              : t,
+          ),
+        }));
       },
 
       setTabEol: (tabId, eol) => {
@@ -1651,4 +1693,5 @@ export function clearAllProjectStores(): void {
   for (const pid of [...projectStores.keys()]) {
     destroyProjectStore(pid);
   }
+  useGlobalTabsStore.getState().clear();
 }

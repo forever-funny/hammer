@@ -353,12 +353,18 @@ export const IdeaDiffViewer: React.FC<Props> = ({
       automaticLayout: true,
       fontFamily: settings?.fontFamily,
       fontSize: settings?.fontSize ?? 15,
-      tabSize: settings?.tabSize ?? 2,
+      tabSize: settings?.tabSize ?? 4,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       smoothScrolling: false,
+      glyphMargin: false,
+      lineNumbersMinChars: 3,
+      lineDecorationsWidth: 4,
       wordWrap: "off",
       folding: true,
+      unicodeHighlight: {
+        ambiguousCharacters: Boolean(settings?.highlightAmbiguousCharacters),
+      },
     };
 
     const leftEd = monaco.editor.create(leftHostRef.current, {
@@ -425,10 +431,15 @@ export const IdeaDiffViewer: React.FC<Props> = ({
     };
   }, [viewMode, loading, nonTextKind, monacoLang, rightExists]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keep Monaco theme synced when switching Light/Dark
+  // Keep Monaco theme & unicodeHighlight synced with settings
   useEffect(() => {
     monaco.editor.setTheme(getMonacoThemeName(settings?.theme));
-  }, [settings?.theme]);
+    const unicodeHighlight = {
+      ambiguousCharacters: Boolean(settings?.highlightAmbiguousCharacters),
+    };
+    leftEditorRef.current?.updateOptions({ unicodeHighlight });
+    rightEditorRef.current?.updateOptions({ unicodeHighlight });
+  }, [settings?.theme, settings?.highlightAmbiguousCharacters]);
 
   // Sync Monaco values if reloaded externally
   useEffect(() => {

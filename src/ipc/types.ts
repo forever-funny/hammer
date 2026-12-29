@@ -20,6 +20,7 @@ export interface AppSettings {
   showGitMissingNotice: boolean;
   showSubdirRepoBanner: boolean;
   autoFetchMinutes: number;
+  highlightAmbiguousCharacters: boolean;
 }
 
 export interface EditorConfigIndent {

@@ -25,6 +25,8 @@ pub struct AppSettings {
     pub show_subdir_repo_banner: bool,
     #[serde(default)]
     pub auto_fetch_minutes: u32,
+    #[serde(default)]
+    pub highlight_ambiguous_characters: bool,
 }
 
 fn default_ui_font_size() -> u32 {
@@ -49,7 +51,7 @@ impl Default for AppSettings {
                 .to_string(),
             font_size: 15,
             ui_font_size: default_ui_font_size(),
-            tab_size: 2,
+            tab_size: 4,
             word_wrap: false,
             git_path: None,
             update_method: "merge".to_string(),
@@ -58,6 +60,7 @@ impl Default for AppSettings {
             show_git_missing_notice: true,
             show_subdir_repo_banner: true,
             auto_fetch_minutes: 0,
+            highlight_ambiguous_characters: false,
         }
     }
 }
@@ -130,6 +133,8 @@ mod tests {
     fn default_ui_font_size_is_13() {
         let s = AppSettings::default();
         assert_eq!(s.ui_font_size, 13);
+        assert_eq!(s.tab_size, 4);
+        assert!(!s.highlight_ambiguous_characters);
     }
 
     #[test]
@@ -152,6 +157,7 @@ mod tests {
         std::fs::write(settings_path(dir.path()), legacy_json).unwrap();
         let loaded = load_settings(dir.path());
         assert_eq!(loaded.ui_font_size, 13);
+        assert!(!loaded.highlight_ambiguous_characters);
 
         let too_large =
             legacy_json.replace(r#""fontSize": 15,"#, r#""fontSize": 15, "uiFontSize": 99,"#);

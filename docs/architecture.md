@@ -97,10 +97,11 @@ hammer/
 │  ├─ stores/
 │  │  ├─ appConfigStore.ts     # Global settings, GitEnv, commit message history, status flash
 │  │  ├─ dirtyRegistry.ts      # Fast global dirty indicator map for sidebar dots
+│  │  ├─ globalTabsStore.ts    # Unified global open tabs bar ordering across projects & loose/temp files
 │  │  ├─ looseFileStore.ts     # Standalone & temporary scratch file sessions
 │  │  ├─ notifications.ts      # Toast queue & persistent notification center
 │  │  ├─ projectStoreFactory.ts# Per-project Zustand vanilla store factory (created/destroyed with LRU)
-│  │  └─ workspaceStore.ts     # Sidebar entries, active EntryRef, global modals, computeGitAvailable()
+│  │  └─ workspaceStore.ts     # Sidebar entries, active EntryRef, global tabs coordination, global modals, computeGitAvailable()
 │  ├─ theme/                   # darcula.css (Light default + Dark), monacoTheme.ts, themeUtils.ts
 │  └─ windows/
 │     ├─ diff/                 # StandaloneDiffWindow.tsx
@@ -229,7 +230,8 @@ For interactive rebase, reword, drop, and fixup/squash, Hammer passes itself as 
 ## 6. Frontend Architecture (`src/`)
 
 ### 6.1 State Management
-- **`workspaceStore`**: Global sidebar entries, active `EntryRef`, expanded accordion project ID, global modals, and the single source-of-truth Git visibility helper `computeGitAvailable()`.
+- **`workspaceStore`**: Global sidebar entries, active `EntryRef`, expanded accordion project ID, cross-source global tab activation/closing, global modals, and the single source-of-truth Git visibility helper `computeGitAvailable()`.
+- **`globalTabsStore`**: Unified ordered list of open tabs across all projects (files and diffs) and loose/temporary files, rendered together in `EditorTabsBar` with automatic filename disambiguation and `localStorage` persistence for file tabs.
 - **`projectStoreFactory`**: Maintains `Map<ProjectId, StoreApi<ProjectInstanceState>>` using `zustand/vanilla`. Each loaded project has isolated tabs, file tree state, Git status, Commit panel selection/partial hunks, console log ring buffer (capped at 300 entries), bottom panel dimensions, and modals. Unloading a project destroys its store and disposes its Monaco models.
 - **`looseFileStore`**: Manages sessions, drafts, external conflicts, and UI state persistence for standalone and temporary scratch files.
 - **`appConfigStore`**: Holds `AppSettings`, `GitEnv`, commit history, transient status bar message, and missing/outdated Git notifications.

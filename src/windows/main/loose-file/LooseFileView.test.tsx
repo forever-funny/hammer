@@ -34,12 +34,12 @@ describe("LooseFileView", () => {
     useLooseFileStore.setState({ sessions: {}, externalConflict: null });
   });
 
-  it("keeps temporary file hint and actions for scratch files", () => {
+  it("renders text editor slot directly without a separate top bar or temporary file action buttons", () => {
     useLooseFileStore.setState({
       sessions: {
         "temp-1": {
           fileId: "temp-1",
-          name: "未命名 1",
+          name: "unknown-001",
           path: "",
           temporary: true,
           content: {
@@ -79,7 +79,7 @@ describe("LooseFileView", () => {
         entry={{
           id: "temp-1",
           path: "",
-          name: "未命名 1",
+          name: "unknown-001",
           missing: false,
           temporary: true,
         }}
@@ -87,10 +87,29 @@ describe("LooseFileView", () => {
       />,
     );
 
-    expect(screen.getByTestId("loose-file-name")).toHaveTextContent("未命名 1");
-    expect(screen.getByTestId("temp-file-hint")).toBeInTheDocument();
-    expect(screen.getByTestId("temp-file-save-as-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("temp-file-rename-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("temp-file-close-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("editor-slot")).toBeInTheDocument();
+    expect(screen.queryByTestId("loose-file-name")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("temp-file-hint")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("temp-file-save-as-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("temp-file-rename-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("temp-file-close-btn")).not.toBeInTheDocument();
+  });
+
+  it("renders missing-file recovery actions for missing disk loose files", () => {
+    render(
+      <LooseFileView
+        entry={{
+          id: "f-missing",
+          path: "C:\\demo\\gone.txt",
+          name: "gone.txt",
+          missing: true,
+        }}
+        renderTextEditor={() => <div data-testid="editor-slot" />}
+      />,
+    );
+
+    expect(screen.getByText(/路径不存在/)).toBeInTheDocument();
+    expect(screen.getByText("重新定位…")).toBeInTheDocument();
+    expect(screen.getByText("从列表移除")).toBeInTheDocument();
   });
 });

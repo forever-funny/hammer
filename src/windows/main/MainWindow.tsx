@@ -16,6 +16,10 @@ import { isFileRef, isProjectRef, type LooseFileEntry } from "@/ipc/types";
 import { GIT_ONLY_COMMANDS, matchKeyEvent } from "@/keymap/registry";
 import { useAppConfigStore } from "@/stores/appConfigStore";
 import { useAppUpdateStore } from "@/stores/appUpdateStore";
+import {
+  makeLooseTabKey,
+  makeProjectTabKey,
+} from "@/stores/globalTabsStore";
 import { useLooseFileStore } from "@/stores/looseFileStore";
 import { useNotifications } from "@/stores/notifications";
 import {
@@ -162,8 +166,7 @@ export const MainWindow: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-  const [projectToolbarHost, setProjectToolbarHost] = useState<HTMLDivElement | null>(null);
-  const [looseToolbarHost, setLooseToolbarHost] = useState<HTMLDivElement | null>(null);
+  const [editorToolbarHost, setEditorToolbarHost] = useState<HTMLDivElement | null>(null);
   const [clipboardDiff, setClipboardDiff] = useState<ClipboardDiffState | null>(null);
 
   const commitMsgInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -577,9 +580,14 @@ export const MainWindow: React.FC = () => {
           }
           break;
         case "closeTab":
-          if (projState?.activeTabId) {
+          if (isFileRef(active)) {
             e.preventDefault();
-            projState.requestCloseTabs([projState.activeTabId]);
+            void wsState.closeGlobalTabs([makeLooseTabKey(active.file)]);
+          } else if (isProjectRef(active) && projState?.activeTabId) {
+            e.preventDefault();
+            void wsState.closeGlobalTabs([
+              makeProjectTabKey(active.project, projState.activeTabId),
+            ]);
           }
           break;
         case "openSettings":
@@ -674,6 +682,7 @@ export const MainWindow: React.FC = () => {
         currentText: tab.currentText,
         markdownMode: tab.markdownMode,
         languageOverride: tab.languageOverride,
+        wordWrapOverride: tab.wordWrapOverride,
         bannerDismissed: tab.bannerDismissed,
         deletedExternally: tab.deletedExternally,
         cursorLine: tab.cursorLine,
@@ -687,6 +696,8 @@ export const MainWindow: React.FC = () => {
         onSave: () => activeProjectStore.getState().saveFileTab(tab.id),
         onSetMarkdownMode: (mode) =>
           activeProjectStore.getState().setTabMarkdownMode(tab.id, mode),
+        onSetWordWrap: (enabled) =>
+          activeProjectStore.getState().setTabWordWrap(tab.id, enabled),
         onToggleSvgMode: tab.content?.isSvg
           ? () => activeProjectStore.getState().toggleTabSvgMode(tab.id)
           : undefined,
@@ -734,6 +745,7 @@ export const MainWindow: React.FC = () => {
         currentText: activeLooseSession.currentText,
         markdownMode: activeLooseSession.markdownMode,
         languageOverride: activeLooseSession.languageOverride,
+        wordWrapOverride: activeLooseSession.wordWrapOverride,
         bannerDismissed: activeLooseSession.bannerDismissed,
         deletedExternally: activeLooseSession.deletedExternally,
         cursorLine: activeLooseSession.cursorLine,
@@ -745,6 +757,7 @@ export const MainWindow: React.FC = () => {
           looseApi.updateCursor(fid, line, col, scrollTop),
         onSave: () => looseApi.saveLooseFile(fid),
         onSetMarkdownMode: (mode) => looseApi.setMarkdownMode(fid, mode),
+        onSetWordWrap: (enabled) => looseApi.setWordWrap(fid, enabled),
         onToggleSvgMode: activeLooseSession.content.isSvg
           ? () => looseApi.toggleSvgMode(fid)
           : undefined,
@@ -791,7 +804,7 @@ export const MainWindow: React.FC = () => {
       : null;
 
   const isEmptyWorkspace =
-    !active || (workspace.projects.length === 0 && workspace.files.length === 0);
+    workspace.projects.length === 0 && workspace.files.length === 0;
 
   return (
     <div
@@ -927,16 +940,13 @@ export const MainWindow: React.FC = () => {
                 </div>
               )}
 
-              {/* Project Editor Tabs Bar (only for non-missing active project) */}
-              {isProjectRef(active) &&
-                activeProjectStore &&
-                !activeProjectEntry?.missing && (
-                  <EditorTabsBar
-                    store={activeProjectStore}
-                    gitAvailable={gitAvailable}
-                    toolbarSlotRef={setProjectToolbarHost}
-                  />
-                )}
+              {/* Unified Global Editor Tabs Bar (projects + loose/temp files) */}
+              {!isEmptyWorkspace && (
+                <EditorTabsBar
+                  activeProjectStore={activeProjectStore}
+                  toolbarSlotRef={setEditorToolbarHost}
+                />
+              )}
 
               {/* Main Body Viewport */}
               <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
@@ -985,11 +995,10 @@ export const MainWindow: React.FC = () => {
                   </div>
                 )}
 
-                {/* 3. Active Project with no open tab OR non-text viewers */}
+                {/* 3. No active file/tab OR active project non-text viewers */}
                 {!isEmptyWorkspace &&
-                  activeProjectEntry &&
-                  !activeProjectEntry.missing &&
-                  activeProjectStore &&
+                  !activeLooseEntry &&
+                  !activeProjectEntry?.missing &&
                   !activeTextDoc && (
                     !activeTab ? (
                       <div
@@ -1033,12 +1042,14 @@ export const MainWindow: React.FC = () => {
                         </div>
                       </div>
                     ) : activeTab.kind === "diff" ? (
-                      <IdeaDiffViewer
-                        key={`${activeProjectEntry.id}:${activeTab.id}`}
-                        store={activeProjectStore}
-                        tab={activeTab}
-                        navSignal={diffNavSignal}
-                      />
+                      activeProjectEntry && activeProjectStore ? (
+                        <IdeaDiffViewer
+                          key={`${activeProjectEntry.id}:${activeTab.id}`}
+                          store={activeProjectStore}
+                          tab={activeTab}
+                          navSignal={diffNavSignal}
+                        />
+                      ) : null
                     ) : activeTab.loading || !activeTab.content ? (
                       <div
                         style={{
@@ -1051,7 +1062,7 @@ export const MainWindow: React.FC = () => {
                       >
                         {t("common.loading")}
                       </div>
-                    ) : activeTab.content.kind === "image" ? (
+                    ) : activeTab.content.kind === "image" && activeProjectStore ? (
                       <ImageViewer
                         content={activeTab.content}
                         onToggleSvgSource={
@@ -1063,12 +1074,12 @@ export const MainWindow: React.FC = () => {
                             : undefined
                         }
                       />
-                    ) : activeTab.content.kind === "binary" ? (
+                    ) : activeTab.content.kind === "binary" && activeProjectEntry ? (
                       <BinaryHexViewer
                         scope={{ project: activeProjectEntry.id }}
                         content={activeTab.content}
                       />
-                    ) : activeTab.content.kind === "large" ? (
+                    ) : activeTab.content.kind === "large" && activeProjectEntry ? (
                       <LargeFileViewer
                         scope={{ project: activeProjectEntry.id }}
                         content={activeTab.content}
@@ -1076,12 +1087,11 @@ export const MainWindow: React.FC = () => {
                     ) : null
                   )}
 
-                {/* 4. Active Loose File shell (top info bar + non-text viewers; text editor rendered below at stable slot) */}
+                {/* 4. Active Loose File shell (non-text viewers; text editor rendered below at stable slot) */}
                 {!isEmptyWorkspace && activeLooseEntry && (
                   <LooseFileView
                     entry={activeLooseEntry}
                     renderTextEditor={() => <div style={{ height: "100%" }} />}
-                    toolbarSlotRef={setLooseToolbarHost}
                   />
                 )}
 
@@ -1090,7 +1100,7 @@ export const MainWindow: React.FC = () => {
                   <div
                     style={{
                       position: "absolute",
-                      top: activeLooseEntry ? 38 : 0,
+                      top: 0,
                       left: 0,
                       right: 0,
                       bottom: 0,
@@ -1101,7 +1111,7 @@ export const MainWindow: React.FC = () => {
                     <CodeEditorPane
                       doc={activeTextDoc}
                       formatTriggerNonce={formatTriggerNonce}
-                      toolbarHost={activeLooseEntry ? looseToolbarHost : projectToolbarHost}
+                      toolbarHost={editorToolbarHost}
                     />
                   </div>
                 )}

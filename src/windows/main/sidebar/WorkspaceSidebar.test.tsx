@@ -169,8 +169,10 @@ describe("WorkspaceSidebar accordion and loose files", () => {
     expect(screen.queryByText("文件树")).not.toBeInTheDocument();
     expect(screen.queryByText("联动")).not.toBeInTheDocument();
 
-    // Loose file group shows standalone file
+    // Loose file group shows standalone file without redundant directory path
     expect(screen.getByText("app.yaml")).toBeInTheDocument();
+    expect(screen.queryByText("D:/tmp")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-file-f1")).toHaveAttribute("title", "D:/tmp/app.yaml");
 
     // Clicking active project row collapses its accordion tree without changing active project
     fireEvent.click(screen.getByTestId("sidebar-project-p1"));
@@ -393,5 +395,42 @@ describe("WorkspaceSidebar accordion and loose files", () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
+  });
+
+  it("shows parent directory hint for loose files only when filenames collide, preserving status labels", () => {
+    const store1 = getOrCreateProjectStore("p1");
+    useWorkspaceStore.setState((s) => ({
+      workspace: {
+        ...s.workspace,
+        files: [
+          { id: "f-unique", path: "D:/demo/notes/daily.txt", name: "daily.txt", missing: false },
+          { id: "f-dup-1", path: "D:/demo/service-a/config.yaml", name: "config.yaml", missing: false },
+          { id: "f-dup-2", path: "D:/demo/service-b/config.yaml", name: "config.yaml", missing: false },
+          { id: "f-missing", path: "D:/demo/gone/lost.txt", name: "lost.txt", missing: true },
+          { id: "f-temp", path: "", name: "未命名 1", missing: false, temporary: true },
+        ],
+      },
+    }));
+
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    // Unique file shows no directory path inline, but keeps full path on hover title
+    const uniqueRow = screen.getByTestId("sidebar-file-f-unique");
+    expect(uniqueRow.textContent).toBe("daily.txt");
+    expect(uniqueRow).toHaveAttribute("title", "D:/demo/notes/daily.txt");
+
+    // Duplicate filenames show only their immediate parent directory name
+    const dupRow1 = screen.getByTestId("sidebar-file-f-dup-1");
+    const dupRow2 = screen.getByTestId("sidebar-file-f-dup-2");
+    expect(dupRow1.textContent).toContain("config.yaml");
+    expect(dupRow1.textContent).toContain("service-a");
+    expect(dupRow1.textContent).not.toContain("D:/demo/service-a");
+    expect(dupRow2.textContent).toContain("config.yaml");
+    expect(dupRow2.textContent).toContain("service-b");
+    expect(dupRow2.textContent).not.toContain("D:/demo/service-b");
+
+    // Missing and temporary files preserve their status labels
+    expect(screen.getByTestId("sidebar-file-f-missing").textContent).toContain("路径不存在");
+    expect(screen.getByTestId("sidebar-file-f-temp").textContent).toContain("临时文件");
   });
 });

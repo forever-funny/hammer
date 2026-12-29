@@ -10,6 +10,10 @@ import {
 } from "./theme/themeUtils";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { installNativeContextMenuGuard } from "./components/nativeContextMenu";
+import {
+  extractUnhandledRejectionMessage,
+  isBenignUnhandledRejection,
+} from "./components/unhandledRejection";
 import { useNotifications } from "./stores/notifications";
 import { MainWindow } from "./windows/main/MainWindow";
 import { StandaloneDiffWindow } from "./windows/diff/StandaloneDiffWindow";
@@ -26,14 +30,13 @@ window.addEventListener("error", (ev) => {
   console.error("[Hammer window.error]", ev.error ?? ev.message);
 });
 window.addEventListener("unhandledrejection", (ev) => {
+  if (isBenignUnhandledRejection(ev.reason)) {
+    ev.preventDefault();
+    return;
+  }
   console.error("[Hammer unhandledrejection]", ev.reason);
-  const msg =
-    ev.reason instanceof Error
-      ? ev.reason.message
-      : typeof ev.reason === "string"
-        ? ev.reason
-        : null;
-  if (msg && !msg.includes("ResizeObserver")) {
+  const msg = extractUnhandledRejectionMessage(ev.reason);
+  if (msg) {
     useNotifications.getState().push("error", "操作遇到未处理异常", msg);
   }
 });
