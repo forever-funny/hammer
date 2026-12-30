@@ -100,4 +100,27 @@ describe("MarkdownPreview outline", () => {
 
     expect(screen.getByTestId("md-outline-empty")).toHaveTextContent("当前文档暂无标题");
   });
+
+  it("renders outline on the right side and widens when dragging resizer left", async () => {
+    const { container } = render(
+      <MarkdownPreview
+        scope={{ file: "f1" }}
+        relPath=""
+        text={"# 标题一\n\n正文\n"}
+        outlineOpen
+      />,
+    );
+
+    const panel = await screen.findByTestId("md-outline-panel");
+    const wrapper = container.querySelector(".hm-markdown-container");
+    expect(wrapper?.lastElementChild).toBe(panel);
+
+    const initialWidth = Number.parseInt(panel.style.width, 10);
+    const resizer = screen.getByTestId("md-outline-resizer");
+    fireEvent.mouseDown(resizer, { clientX: 500 });
+    fireEvent.mouseMove(window, { clientX: 460 });
+    fireEvent.mouseUp(window);
+
+    expect(Number.parseInt(panel.style.width, 10)).toBe(initialWidth + 40);
+  });
 });

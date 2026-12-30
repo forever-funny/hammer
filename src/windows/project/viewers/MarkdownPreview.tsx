@@ -333,7 +333,7 @@ export const MarkdownPreview: React.FC<Props> = ({
       setResizingOutline(true);
 
       const onMove = (moveEvent: MouseEvent) => {
-        latestWidth = clampOutlineWidth(startWidth + (moveEvent.clientX - startX));
+        latestWidth = clampOutlineWidth(startWidth + (startX - moveEvent.clientX));
         setOutlineWidth(latestWidth);
       };
 
@@ -366,6 +366,58 @@ export const MarkdownPreview: React.FC<Props> = ({
 
   return (
     <div className="hm-markdown-container">
+      <div
+        ref={containerRef}
+        className="hm-markdown-preview"
+        onClick={(e) => {
+          const anchor = (e.target as HTMLElement).closest("a");
+          if (!anchor) return;
+          const href = anchor.getAttribute("href");
+          if (!href) return;
+          if (href.startsWith("#")) {
+            e.preventDefault();
+            const rawHash = href.slice(1);
+            let decoded = rawHash;
+            try {
+              decoded = decodeURIComponent(rawHash);
+            } catch {
+              // keep raw hash
+            }
+            const matched =
+              headings.find((h) => h.id === decoded) ??
+              headings.find((h) => h.id === slugifyHeading(decoded));
+            if (matched) {
+              scrollToHeadingById(matched.id, matched.line);
+            }
+            return;
+          }
+          if (href.startsWith("http://") || href.startsWith("https://")) {
+            e.preventDefault();
+            void openUrl(href);
+          }
+        }}
+        onScroll={(e) => {
+          if (outlineOpen && scrollSpyRafRef.current === null) {
+            scrollSpyRafRef.current = requestAnimationFrame(() => {
+              scrollSpyRafRef.current = null;
+              updateActiveHeadingFromScroll();
+            });
+          }
+          if (syncingRef.current || !onScrollFractionChange) return;
+          const el = e.currentTarget;
+          const max = el.scrollHeight - el.clientHeight;
+          if (max > 0) {
+            onScrollFractionChange(el.scrollTop / max);
+          }
+        }}
+      >
+        {frontmatterEntries && <FrontmatterBlock entries={frontmatterEntries} />}
+        <div
+          className="hm-markdown-body"
+          dangerouslySetInnerHTML={{ __html: resolvedHtml }}
+        />
+      </div>
+
       {outlineOpen && (
         <aside
           data-testid="md-outline-panel"
@@ -373,6 +425,12 @@ export const MarkdownPreview: React.FC<Props> = ({
           style={{ width: outlineWidth }}
           aria-label={t("editor.mdOutlineTitle")}
         >
+          <div
+            data-testid="md-outline-resizer"
+            className={`hm-md-outline-resizer${resizingOutline ? " dragging" : ""}`}
+            onMouseDown={handleStartResizeOutline}
+          />
+
           <div className="hm-md-outline-header">
             <span className="hm-md-outline-title">
               <span>{t("editor.mdOutlineTitle")}</span>
@@ -426,66 +484,8 @@ export const MarkdownPreview: React.FC<Props> = ({
               })
             )}
           </nav>
-
-          <div
-            data-testid="md-outline-resizer"
-            className={`hm-md-outline-resizer${resizingOutline ? " dragging" : ""}`}
-            onMouseDown={handleStartResizeOutline}
-          />
         </aside>
       )}
-
-      <div
-        ref={containerRef}
-        className="hm-markdown-preview"
-        onClick={(e) => {
-          const anchor = (e.target as HTMLElement).closest("a");
-          if (!anchor) return;
-          const href = anchor.getAttribute("href");
-          if (!href) return;
-          if (href.startsWith("#")) {
-            e.preventDefault();
-            const rawHash = href.slice(1);
-            let decoded = rawHash;
-            try {
-              decoded = decodeURIComponent(rawHash);
-            } catch {
-              // keep raw hash
-            }
-            const matched =
-              headings.find((h) => h.id === decoded) ??
-              headings.find((h) => h.id === slugifyHeading(decoded));
-            if (matched) {
-              scrollToHeadingById(matched.id, matched.line);
-            }
-            return;
-          }
-          if (href.startsWith("http://") || href.startsWith("https://")) {
-            e.preventDefault();
-            void openUrl(href);
-          }
-        }}
-        onScroll={(e) => {
-          if (outlineOpen && scrollSpyRafRef.current === null) {
-            scrollSpyRafRef.current = requestAnimationFrame(() => {
-              scrollSpyRafRef.current = null;
-              updateActiveHeadingFromScroll();
-            });
-          }
-          if (syncingRef.current || !onScrollFractionChange) return;
-          const el = e.currentTarget;
-          const max = el.scrollHeight - el.clientHeight;
-          if (max > 0) {
-            onScrollFractionChange(el.scrollTop / max);
-          }
-        }}
-      >
-        {frontmatterEntries && <FrontmatterBlock entries={frontmatterEntries} />}
-        <div
-          className="hm-markdown-body"
-          dangerouslySetInnerHTML={{ __html: resolvedHtml }}
-        />
-      </div>
     </div>
   );
 };
