@@ -1,6 +1,6 @@
 [package]
 name = "hammer"
-version = "0.1.5"
+version = "0.1.6"
 description = "Hammer - IDEA-style Git client and lightweight file viewer/editor"
 authors = ["Hammer Contributors"]
 edition = "2021"
