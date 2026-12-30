@@ -118,7 +118,28 @@ vi.mock("@/theme/monacoTheme", () => ({
 }));
 
 vi.mock("@/windows/project/viewers/MarkdownPreview", () => ({
-  MarkdownPreview: () => <div data-testid="markdown-preview" />,
+  MarkdownPreview: ({
+    outlineOpen,
+    onCloseOutline,
+  }: {
+    outlineOpen?: boolean;
+    onCloseOutline?: () => void;
+  }) => (
+    <div
+      data-testid="markdown-preview"
+      data-outline-open={outlineOpen ? "true" : "false"}
+    >
+      {outlineOpen && (
+        <button
+          type="button"
+          data-testid="mock-outline-close"
+          onClick={onCloseOutline}
+        >
+          close
+        </button>
+      )}
+    </div>
+  ),
 }));
 
 vi.mock("monaco-editor", () => ({
@@ -198,6 +219,7 @@ function makeDoc(overrides: Partial<EditorDocumentProps> = {}): EditorDocumentPr
 
 describe("CodeEditorPane action bar docking and Markdown format visibility", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     mockState.text = "# Title";
     mockState.selectedText = "";
     mockState.selection = null;
@@ -572,5 +594,66 @@ describe("CodeEditorPane action bar docking and Markdown format visibility", () 
     expect(mockState.updateOptions).toHaveBeenCalledWith(
       expect.objectContaining({ wordWrap: "off" }),
     );
+  });
+
+  it("defaults Markdown outline to collapsed, toggles on demand, and remembers last state", () => {
+    const { rerender, unmount } = render(
+      <CodeEditorPane
+        doc={makeDoc({ pathForDetect: "guide.md", markdownMode: "source" })}
+        formatTriggerNonce={0}
+      />,
+    );
+
+    // Outline toggle is hidden in source-only mode
+    expect(screen.queryByTestId("md-outline-toggle")).toBeNull();
+
+    // Switch to preview mode: outline button appears and defaults to collapsed
+    rerender(
+      <CodeEditorPane
+        doc={makeDoc({ pathForDetect: "guide.md", markdownMode: "preview" })}
+        formatTriggerNonce={0}
+      />,
+    );
+
+    const toggleBtn = screen.getByTestId("md-outline-toggle");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("markdown-preview")).toHaveAttribute(
+      "data-outline-open",
+      "false",
+    );
+
+    // Click to open outline -> state persists
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("markdown-preview")).toHaveAttribute(
+      "data-outline-open",
+      "true",
+    );
+
+    unmount();
+
+    // Remounting remembers the last open state
+    render(
+      <CodeEditorPane
+        doc={makeDoc({ pathForDetect: "another.md", markdownMode: "split" })}
+        formatTriggerNonce={0}
+      />,
+    );
+    expect(screen.getByTestId("md-outline-toggle")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("markdown-preview")).toHaveAttribute(
+      "data-outline-open",
+      "true",
+    );
+
+    // Closing from inside the preview panel also updates and persists collapsed state
+    fireEvent.click(screen.getByTestId("mock-outline-close"));
+    expect(screen.getByTestId("md-outline-toggle")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(window.localStorage.getItem("hammer.markdownOutlineOpen")).toBe("false");
   });
 });

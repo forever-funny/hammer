@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -64,9 +64,18 @@ function FileTypeIcon({
 interface Props {
   store: ProjectStoreApi;
   gitAvailable: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  stickyTopOffset?: number;
+  layoutKey?: string;
 }
 
-export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
+export const ProjectTree: React.FC<Props> = ({
+  store,
+  gitAvailable,
+  scrollContainerRef,
+  stickyTopOffset = 0,
+  layoutKey,
+}) => {
   const { t } = useTranslation();
   const projectId = useStore(store, (s) => s.projectId);
   const projectInfo = useStore(store, (s) => s.projectInfo);
@@ -107,7 +116,43 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
     targetEntry?: FsEntry;
   } | null>(null);
 
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const internalScrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  const useExternalScroll = Boolean(scrollContainerRef);
+
+  const updateScrollMargin = useCallback(() => {
+    const scrollEl = scrollContainerRef?.current;
+    const listEl = listRef.current;
+    if (!scrollEl || !listEl) return;
+    const next = Math.max(
+      0,
+      Math.round(
+        listEl.getBoundingClientRect().top -
+          scrollEl.getBoundingClientRect().top +
+          scrollEl.scrollTop,
+      ),
+    );
+    setScrollMargin((prev) => (prev === next ? prev : next));
+  }, [scrollContainerRef]);
+
+  useLayoutEffect(() => {
+    if (!useExternalScroll) {
+      setScrollMargin(0);
+      return;
+    }
+    updateScrollMargin();
+  }, [useExternalScroll, updateScrollMargin, projectId, rootPrefix, uiFontSize, layoutKey]);
+
+  useEffect(() => {
+    const scrollEl = scrollContainerRef?.current;
+    if (!scrollEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      updateScrollMargin();
+    });
+    ro.observe(scrollEl);
+    return () => ro.disconnect();
+  }, [scrollContainerRef, updateScrollMargin]);
 
   const loadDir = useCallback(
     async (relPath: string) => {
@@ -166,14 +211,17 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
 
   const virtualizer = useVirtualizer({
     count: flatRows.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scrollContainerRef?.current ?? internalScrollRef.current,
     estimateSize: () => rowHeight,
     overscan: 16,
+    scrollMargin: useExternalScroll ? scrollMargin : 0,
+    scrollPaddingStart: useExternalScroll ? stickyTopOffset : 0,
+    scrollPaddingEnd: useExternalScroll ? 12 : 0,
   });
 
   useEffect(() => {
     virtualizer.measure();
-  }, [rowHeight, virtualizer]);
+  }, [rowHeight, scrollMargin, virtualizer]);
 
   const locateFile = useCallback(
     async (relPath: string) => {
@@ -431,14 +479,25 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
 
   return (
     <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        flex: "0 1 auto",
-        minHeight: flatRows.length > 0 ? Math.min(rowHeight * 4, virtualizer.getTotalSize()) : 0,
-        overflow: "hidden",
-        background: "transparent",
-      }}
+      data-testid="project-tree-container"
+      style={
+        useExternalScroll
+          ? {
+              display: "flex",
+              flexDirection: "column",
+              flex: "0 0 auto",
+              background: "transparent",
+            }
+          : {
+              display: "flex",
+              flexDirection: "column",
+              flex: "0 1 auto",
+              minHeight:
+                flatRows.length > 0 ? Math.min(rowHeight * 4, virtualizer.getTotalSize()) : 0,
+              overflow: "hidden",
+              background: "transparent",
+            }
+      }
       onKeyDown={(e) => {
         if (!selectedPath) return;
         const row = flatRows.find((r) => r.entry.relPath === selectedPath);
@@ -459,109 +518,117 @@ export const ProjectTree: React.FC<Props> = ({ store, gitAvailable }) => {
     >
       {/* Virtualized Tree Area (indented one level inside accordion project row) */}
       <div
-        ref={scrollRef}
-        style={{ flex: "0 1 auto", minHeight: 0, overflow: "auto", position: "relative", paddingTop: 2 }}
+        ref={useExternalScroll ? undefined : internalScrollRef}
+        style={
+          useExternalScroll
+            ? { position: "relative", paddingTop: 2 }
+            : { flex: "0 1 auto", minHeight: 0, overflow: "auto", position: "relative", paddingTop: 2 }
+        }
         onContextMenu={(e) => {
           e.preventDefault();
           setCtxMenu({ x: e.clientX, y: e.clientY, entry: null });
         }}
       >
-        {flatRows.length === 0 ? (
-          <div style={{ padding: "10px 24px", fontSize: "var(--font-size-ui-sm)", color: "var(--text-muted)" }}>
-            {t("projectTree.emptyDir")}
-          </div>
-        ) : (
-          <div
-            style={{
-              height: `${virtualizer.getTotalSize()}px`,
-              width: "100%",
-              position: "relative",
-            }}
-          >
-            {virtualizer.getVirtualItems().map((vItem) => {
-              const row = flatRows[vItem.index];
-              const { entry, depth, expanded } = row;
-              const isSelected = selectedPath === entry.relPath;
-              const colorClass = getColorClass(entry);
+        <div ref={listRef}>
+          {flatRows.length === 0 ? (
+            <div style={{ padding: "10px 24px", fontSize: "var(--font-size-ui-sm)", color: "var(--text-muted)" }}>
+              {t("projectTree.emptyDir")}
+            </div>
+          ) : (
+            <div
+              style={{
+                height: `${virtualizer.getTotalSize()}px`,
+                width: "100%",
+                position: "relative",
+              }}
+            >
+              {virtualizer.getVirtualItems().map((vItem) => {
+                const row = flatRows[vItem.index];
+                const { entry, depth, expanded } = row;
+                const isSelected = selectedPath === entry.relPath;
+                const colorClass = getColorClass(entry);
+                const indentPx = depth <= 4 ? depth * 14 : 56 + (depth - 4) * 10;
 
-              return (
-                <div
-                  key={entry.relPath}
-                  data-testid={`tree-node-${entry.relPath}`}
-                  onClick={() => {
-                    setSelectedTreeNode({ relPath: entry.relPath, isDir: entry.isDir });
-                    if (entry.isDir) {
-                      void handleToggleDir(entry.relPath);
-                    } else {
-                      void openFile(entry.relPath);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setSelectedTreeNode({ relPath: entry.relPath, isDir: entry.isDir });
-                    setCtxMenu({ x: e.clientX, y: e.clientY, entry });
-                  }}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 6,
-                    width: "calc(100% - 12px)",
-                    height: rowHeight,
-                    transform: `translateY(${vItem.start}px)`,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 5,
-                    paddingLeft: 12 + depth * 14,
-                    paddingRight: 8,
-                    borderRadius: "var(--radius-sm)",
-                    cursor: "pointer",
-                    background: isSelected ? "var(--bg-selection)" : "transparent",
-                    opacity: entry.hidden && !(gitAvailable && entry.ignored) ? 0.78 : 1,
-                    transition: "background 0.12s ease",
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) e.currentTarget.style.background = "var(--bg-hover)";
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected) e.currentTarget.style.background = "transparent";
-                  }}
-                >
-                  <span
+                return (
+                  <div
+                    key={entry.relPath}
+                    data-testid={`tree-node-${entry.relPath}`}
+                    title={entry.relPath}
+                    onClick={() => {
+                      setSelectedTreeNode({ relPath: entry.relPath, isDir: entry.isDir });
+                      if (entry.isDir) {
+                        void handleToggleDir(entry.relPath);
+                      } else {
+                        void openFile(entry.relPath);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSelectedTreeNode({ relPath: entry.relPath, isDir: entry.isDir });
+                      setCtxMenu({ x: e.clientX, y: e.clientY, entry });
+                    }}
                     style={{
-                      width: 14,
-                      display: "inline-flex",
+                      position: "absolute",
+                      top: 0,
+                      left: 6,
+                      width: "calc(100% - 12px)",
+                      height: rowHeight,
+                      transform: `translateY(${vItem.start - virtualizer.options.scrollMargin}px)`,
+                      display: "flex",
                       alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
+                      gap: 5,
+                      paddingLeft: 12 + indentPx,
+                      paddingRight: 8,
+                      borderRadius: "var(--radius-sm)",
+                      cursor: "pointer",
+                      background: isSelected ? "var(--bg-selection)" : "transparent",
+                      opacity: entry.hidden && !(gitAvailable && entry.ignored) ? 0.78 : 1,
+                      transition: "background 0.12s ease",
+                    }}
+                    onMouseEnter={(e) => {
+                      if (!isSelected) e.currentTarget.style.background = "var(--bg-hover)";
+                    }}
+                    onMouseLeave={(e) => {
+                      if (!isSelected) e.currentTarget.style.background = "transparent";
                     }}
                   >
-                    {entry.isDir ? (
-                      expanded ? (
-                        <ChevronDown size={chevronSize} color="var(--text-secondary)" />
-                      ) : (
-                        <ChevronRight size={chevronSize} color="var(--text-secondary)" />
-                      )
-                    ) : null}
-                  </span>
-                  <FileTypeIcon entry={entry} expanded={expanded} size={iconSize} />
-                  <span
-                    className={colorClass}
-                    style={{
-                      fontSize: "var(--font-size-ui)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      color: isSelected && !colorClass ? "var(--bg-selection-text)" : undefined,
-                    }}
-                  >
-                    {entry.name}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                    <span
+                      style={{
+                        width: 14,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {entry.isDir ? (
+                        expanded ? (
+                          <ChevronDown size={chevronSize} color="var(--text-secondary)" />
+                        ) : (
+                          <ChevronRight size={chevronSize} color="var(--text-secondary)" />
+                        )
+                      ) : null}
+                    </span>
+                    <FileTypeIcon entry={entry} expanded={expanded} size={iconSize} />
+                    <span
+                      className={colorClass}
+                      style={{
+                        fontSize: "var(--font-size-ui)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        color: isSelected && !colorClass ? "var(--bg-selection-text)" : undefined,
+                      }}
+                    >
+                      {entry.name}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {ctxMenu && (

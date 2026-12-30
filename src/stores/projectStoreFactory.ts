@@ -159,6 +159,7 @@ export interface ProjectInstanceState {
   toggleShowDiffPreview: () => void;
   toggleExpandedDir: (relPath: string) => void;
   setDirExpanded: (relPath: string, expanded: boolean) => void;
+  collapseAllDirs: () => void;
   triggerLocateCurrentFile: () => void;
   bumpTreeRefresh: () => void;
   bumpRefsVersion: () => void;
@@ -559,6 +560,11 @@ export function createProjectStore(projectId: string): ProjectStoreApi {
           else next.delete(relPath);
           return { expandedDirs: next };
         });
+        get().persistUi();
+      },
+      collapseAllDirs: () => {
+        if (get().expandedDirs.size === 0) return;
+        set({ expandedDirs: new Set<string>() });
         get().persistUi();
       },
       triggerLocateCurrentFile: () =>

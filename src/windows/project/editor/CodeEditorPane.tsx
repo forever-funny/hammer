@@ -15,6 +15,7 @@ import {
   GitCompare,
   History,
   Image as ImageIcon,
+  ListTree,
   RotateCcw,
   Sparkles,
   UserCheck,
@@ -49,6 +50,10 @@ import { getMonacoThemeName } from "@/theme/themeUtils";
 import { useAppConfigStore } from "@/stores/appConfigStore";
 import { useNotifications } from "@/stores/notifications";
 import { MarkdownPreview } from "@/windows/project/viewers/MarkdownPreview";
+import {
+  loadMarkdownOutlineOpen,
+  saveMarkdownOutlineOpen,
+} from "@/windows/project/viewers/markdownOutline";
 import {
   getModelViewState,
   getOrCreateModel,
@@ -121,7 +126,31 @@ export const CodeEditorPane: React.FC<Props> = ({
     top: number;
   } | null>(null);
   const [mdScrollFraction, setMdScrollFraction] = useState<number>(0);
+  const [mdOutlineOpen, setMdOutlineOpen] = useState<boolean>(() =>
+    loadMarkdownOutlineOpen(),
+  );
   const [blameOpen, setBlameOpen] = useState(false);
+
+  const toggleMdOutline = useCallback(() => {
+    setMdOutlineOpen((prev) => {
+      const next = !prev;
+      saveMarkdownOutlineOpen(next);
+      return next;
+    });
+  }, []);
+
+  const closeMdOutline = useCallback(() => {
+    setMdOutlineOpen(false);
+    saveMarkdownOutlineOpen(false);
+  }, []);
+
+  const jumpEditorToLine = useCallback((line: number) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const safeLine = Math.max(1, line);
+    editor.revealLineInCenter(safeLine);
+    editor.setPosition({ lineNumber: safeLine, column: 1 });
+  }, []);
   const [blameLines, setBlameLines] = useState<BlameLine[]>([]);
   const [editorScrollTop, setEditorScrollTop] = useState(0);
   const [editorLineHeight, setEditorLineHeight] = useState(21);
@@ -1372,6 +1401,36 @@ export const CodeEditorPane: React.FC<Props> = ({
         </button>
       )}
 
+      {isMd && showMdPreview && (
+        <div
+          data-testid="md-outline-toggle-wrap"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            background: isDocked ? "var(--bg-elevated)" : "var(--bg-floating)",
+            backdropFilter: isDocked ? undefined : "var(--glass-blur)",
+            WebkitBackdropFilter: isDocked ? undefined : "var(--glass-blur)",
+            border: `1px solid ${isDocked ? "var(--border-subtle)" : "var(--border-strong)"}`,
+            borderRadius: "var(--radius-control)",
+            padding: 2,
+            boxShadow: isDocked ? "var(--shadow-btn)" : "var(--shadow-popover)",
+          }}
+        >
+          <button
+            type="button"
+            data-testid="md-outline-toggle"
+            className={`hm-icon-btn${mdOutlineOpen ? " active" : ""}`}
+            style={{ width: 24, height: 22 }}
+            title={t("editor.mdToggleOutline")}
+            aria-label={t("editor.mdToggleOutline")}
+            aria-pressed={mdOutlineOpen}
+            onClick={toggleMdOutline}
+          >
+            <ListTree size={13} />
+          </button>
+        </div>
+      )}
+
       {isMd && (
         <div
           data-testid="md-mode-switcher"
@@ -1793,6 +1852,11 @@ export const CodeEditorPane: React.FC<Props> = ({
               relPath={doc.relPath}
               text={doc.currentText}
               scrollFraction={doc.markdownMode === "split" ? mdScrollFraction : undefined}
+              outlineOpen={mdOutlineOpen}
+              onCloseOutline={closeMdOutline}
+              onSelectHeadingLine={
+                doc.markdownMode === "split" ? jumpEditorToLine : undefined
+              }
             />
           </div>
         )}

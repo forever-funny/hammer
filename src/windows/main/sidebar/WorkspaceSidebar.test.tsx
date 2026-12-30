@@ -326,17 +326,37 @@ describe("WorkspaceSidebar accordion and loose files", () => {
     });
   });
 
-  it("stacks sections tightly right below each other and persists dragged section order", async () => {
+  it("stacks sections in a unified scroll stream without nested clamps and persists dragged section order", async () => {
     const store1 = getOrCreateProjectStore("p1");
-    useWorkspaceStore.setState({ expandedProjectId: null });
+    useWorkspaceStore.setState({ expandedProjectId: "p1" });
     render(<WorkspaceSidebar activeProjectStore={store1} />);
 
+    const scrollRoot = screen.getByTestId("workspace-sidebar-scroll");
     const projectsSec = screen.getByTestId("sidebar-section-projects");
     const filesSec = screen.getByTestId("sidebar-section-files");
+    const treeContainer = screen.getByTestId("project-tree-container");
 
-    // Both sections shrink-wrap to content height instead of stretching Projects to fill the sidebar
-    expect(projectsSec.style.flex).toBe("0 1 auto");
-    expect(filesSec.style.flex).toBe("0 1 auto");
+    // Outer sidebar owns the single vertical scrollbar; sections and expanded tree grow naturally
+    expect(scrollRoot.style.overflowY).toBe("auto");
+    expect(projectsSec.style.flex).toBe("0 0 auto");
+    expect(projectsSec.style.overflow).toBe("");
+    expect(filesSec.style.flex).toBe("0 0 auto");
+    expect(filesSec.style.maxHeight).toBe("");
+    expect(filesSec.style.overflow).toBe("");
+    expect(treeContainer.style.flex).toBe("0 0 auto");
+    expect(treeContainer.style.overflow).toBe("");
+
+    // Expanded project row and section headers sit inside sticky wrappers
+    expect(screen.getByTestId("sidebar-project-p1").parentElement).toHaveClass(
+      "hm-sidebar-project-sticky",
+    );
+    expect(screen.getByTestId("sidebar-section-header-projects").parentElement).toHaveClass(
+      "hm-sidebar-sec-sticky",
+    );
+    expect(screen.getByTestId("sidebar-section-header-files").parentElement).toHaveClass(
+      "hm-sidebar-sec-sticky",
+    );
+
     expect(
       Boolean(
         projectsSec.compareDocumentPosition(filesSec) &
@@ -432,5 +452,90 @@ describe("WorkspaceSidebar accordion and loose files", () => {
     // Missing and temporary files preserve their status labels
     expect(screen.getByTestId("sidebar-file-f-missing").textContent).toContain("路径不存在");
     expect(screen.getByTestId("sidebar-file-f-temp").textContent).toContain("临时文件");
+  });
+
+  it("shows collapse-all-dirs action on expanded project row when subdirectories are open", () => {
+    const store1 = getOrCreateProjectStore("p1");
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    // Hidden when no subdirectories are expanded
+    expect(screen.queryByTestId("sidebar-collapse-all-dirs")).not.toBeInTheDocument();
+
+    act(() => {
+      store1.getState().setDirExpanded("src", true);
+      store1.getState().setDirExpanded("src/nested", true);
+    });
+
+    const collapseBtn = screen.getByTestId("sidebar-collapse-all-dirs");
+    fireEvent.click(collapseBtn);
+
+    // Clears all expanded subdirectories without collapsing the active project itself
+    expect(store1.getState().expandedDirs.size).toBe(0);
+    expect(useWorkspaceStore.getState().expandedProjectId).toBe("p1");
+    expect(screen.queryByTestId("sidebar-collapse-all-dirs")).not.toBeInTheDocument();
+  });
+
+  it("toggles section collapse on click while keeping drag-to-reorder from the toggle button without accidental collapse", async () => {
+    const store1 = getOrCreateProjectStore("p1");
+    render(<WorkspaceSidebar activeProjectStore={store1} />);
+
+    const projectsToggle = screen.getByTestId("sidebar-section-toggle-projects");
+    const filesToggle = screen.getByTestId("sidebar-section-toggle-files");
+
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(filesToggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(projectsToggle);
+    expect(useWorkspaceStore.getState().workspace.projectsCollapsed).toBe(true);
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(projectsToggle);
+    expect(useWorkspaceStore.getState().workspace.projectsCollapsed).toBe(false);
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(filesToggle);
+    expect(useWorkspaceStore.getState().workspace.filesCollapsed).toBe(true);
+    fireEvent.click(filesToggle);
+    expect(useWorkspaceStore.getState().workspace.filesCollapsed).toBe(false);
+
+    // Dragging starting from the expanded toggle button still reorders and suppresses trailing click
+    const projectsSec = screen.getByTestId("sidebar-section-projects");
+    const filesSec = screen.getByTestId("sidebar-section-files");
+    vi.spyOn(projectsSec, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      bottom: 200,
+      height: 200,
+      left: 0,
+      right: 280,
+      width: 280,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(filesSec, "getBoundingClientRect").mockReturnValue({
+      top: 200,
+      bottom: 320,
+      height: 120,
+      left: 0,
+      right: 280,
+      width: 280,
+      x: 0,
+      y: 200,
+      toJSON: () => ({}),
+    });
+
+    act(() => {
+      filesToggle.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientY: 216 }),
+      );
+      window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientY: 40 }));
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientY: 40 }));
+      fireEvent.click(filesToggle);
+    });
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().workspace.filesFirst).toBe(true);
+    });
+    expect(useWorkspaceStore.getState().workspace.filesCollapsed).toBe(false);
   });
 });

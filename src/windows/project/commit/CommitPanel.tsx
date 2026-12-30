@@ -66,7 +66,7 @@ function TriCheckbox({
       checked={state === "checked"}
       onClick={(e) => e.stopPropagation()}
       onChange={(e) => onChange(e.target.checked)}
-      style={{ margin: 0, cursor: "pointer", accentColor: "#3574f0" }}
+      style={{ margin: 0, cursor: "pointer", accentColor: "var(--accent)" }}
     />
   );
 }
@@ -870,7 +870,7 @@ export const CommitPanel: React.FC<Props> = ({ store, commitMsgInputRef }) => {
               lineHeight: 1.5,
               outline: "none",
               backgroundImage:
-                "linear-gradient(to right, transparent 72ch, rgba(135,125,112,0.22) 72ch, rgba(135,125,112,0.22) calc(72ch + 1px), transparent calc(72ch + 1px))",
+                "linear-gradient(to right, transparent 72ch, var(--border-subtle) 72ch, var(--border-subtle) calc(72ch + 1px), transparent calc(72ch + 1px))",
             }}
           />
         </div>

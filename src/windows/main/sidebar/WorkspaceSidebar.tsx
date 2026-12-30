@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { useStore } from "zustand";
 import {
   AlertTriangle,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   GitBranch,
   GripVertical,
   Layers,
+  Minimize2,
   Plus,
 } from "lucide-react";
 import { api } from "@/ipc/client";
@@ -28,9 +30,37 @@ import { useDirtyRegistry } from "@/stores/dirtyRegistry";
 import { useLooseFileStore } from "@/stores/looseFileStore";
 import { getProjectStore, type ProjectStoreApi } from "@/stores/projectStoreFactory";
 import { useGitAvailable, useWorkspaceStore } from "@/stores/workspaceStore";
+import { getSidebarProjectRowHeight } from "@/theme/themeUtils";
 import { ContextMenu, type ContextMenuItem } from "@/components/ContextMenu";
 import { PromptDialog } from "@/components/PromptDialog";
 import { ProjectTree } from "@/windows/project/project-view/ProjectTree";
+
+const SIDEBAR_SECTION_STICKY_HEIGHT = 42;
+
+const CollapseDirsButton: React.FC<{ store: ProjectStoreApi }> = ({ store }) => {
+  const { t } = useTranslation();
+  const hasExpandedDirs = useStore(store, (s) => s.expandedDirs.size > 0);
+  const collapseAllDirs = useStore(store, (s) => s.collapseAllDirs);
+
+  if (!hasExpandedDirs) return null;
+
+  return (
+    <button
+      type="button"
+      data-testid="sidebar-collapse-all-dirs"
+      className="hm-sidebar-project-action"
+      title={t("common.collapseAll")}
+      aria-label={t("common.collapseAll")}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        collapseAllDirs();
+      }}
+    >
+      <Minimize2 size={12} />
+    </button>
+  );
+};
 
 function parentDirName(fullPath: string): string {
   const norm = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -86,6 +116,7 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
   const setCloneDialogOpen = useWorkspaceStore((s) => s.setCloneDialogOpen);
 
   const gitEnv = useAppConfigStore((s) => s.gitEnv);
+  const rawUiFontSize = useAppConfigStore((s) => s.settings?.uiFontSize);
   const flashStatus = useAppConfigStore((s) => s.flashStatus);
   const showMissingGitNotification = useAppConfigStore(
     (s) => s.showMissingGitNotification,
@@ -104,6 +135,7 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [sectionDrag, setSectionDrag] = useState<SectionDragState | null>(null);
 
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const projectRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const fileRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const sectionRefs = useRef<Record<"projects" | "files", HTMLDivElement | null>>({
@@ -493,13 +525,8 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
   const activeProjectId = isProjectRef(workspace.active) ? workspace.active.project : null;
   const activeFileId = isFileRef(workspace.active) ? workspace.active.file : null;
   const gitInstalled = Boolean(gitEnv?.available);
-  const anyProjectTreeExpanded = Boolean(
-    !workspace.projectsCollapsed &&
-      activeProjectId &&
-      expandedProjectId === activeProjectId &&
-      activeProjectStore &&
-      workspace.projects.some((p) => p.id === activeProjectId && !p.missing),
-  );
+  const stickyProjectTreeOffset =
+    SIDEBAR_SECTION_STICKY_HEIGHT + getSidebarProjectRowHeight(rawUiFontSize) + 6;
   const sectionOrder: ("projects" | "files")[] = workspace.filesFirst
     ? ["files", "projects"]
     : ["projects", "files"];
@@ -514,68 +541,68 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
       style={{
         display: "flex",
         flexDirection: "column",
-        flex: workspace.projectsCollapsed ? "0 0 auto" : "0 1 auto",
-        minHeight: workspace.projectsCollapsed ? undefined : 43,
-        marginTop: isSecondSection ? 8 : 2,
-        overflow: "hidden",
+        flex: "0 0 auto",
+        marginTop: isSecondSection ? 8 : 0,
       }}
     >
-      <div
-        data-testid="sidebar-section-header-projects"
-        className={`hm-sidebar-sec-header is-projects${sectionDrag ? " is-grabbing" : ""}${sectionDrag?.dragging === "projects" ? " is-dragging" : ""}`}
-        onPointerDown={(e) => startSectionDrag(e, "projects")}
-        title={t("workspace.sectionDragHint")}
-      >
-        <button
-          type="button"
-          className="hm-sidebar-sec-toggle"
-          onClick={() => {
-            if (sectionDragJustFinishedRef.current) return;
-            toggleProjectsCollapsed();
-          }}
+      <div className="hm-sidebar-sec-sticky">
+        <div
+          data-testid="sidebar-section-header-projects"
+          className={`hm-sidebar-sec-header is-projects${sectionDrag ? " is-grabbing" : ""}${sectionDrag?.dragging === "projects" ? " is-dragging" : ""}`}
+          onPointerDown={(e) => startSectionDrag(e, "projects")}
+          title={t("workspace.sectionDragHint")}
         >
-          <GripVertical size={12} className="hm-sidebar-sec-grip" />
-          {workspace.projectsCollapsed ? (
-            <ChevronRight size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
-          ) : (
-            <ChevronDown size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
-          )}
-          <Layers size={13.5} style={{ flexShrink: 0 }} />
-          <span>{t("workspace.projectsGroup")}</span>
-          <span className="hm-sidebar-sec-count">{workspace.projects.length}</span>
-        </button>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 1 }}>
-          {gitInstalled && (
-            <button
-              type="button"
-              data-section-action="clone"
-              className="hm-sidebar-sec-btn"
-              title={t("remoteExtra.cloneBtn")}
-              onClick={() => setCloneDialogOpen(true)}
-            >
-              <GitBranch size={13} />
-            </button>
-          )}
           <button
             type="button"
-            data-section-action="add-project"
-            className="hm-sidebar-sec-btn"
-            title={t("workspace.addProject")}
-            onClick={() => void pickFolder()}
+            data-testid="sidebar-section-toggle-projects"
+            className="hm-sidebar-sec-toggle"
+            aria-expanded={!workspace.projectsCollapsed}
+            onClick={() => {
+              if (sectionDragJustFinishedRef.current) return;
+              toggleProjectsCollapsed();
+            }}
           >
-            <Plus size={14} strokeWidth={2.2} />
+            <GripVertical size={12} className="hm-sidebar-sec-grip" />
+            {workspace.projectsCollapsed ? (
+              <ChevronRight size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+            ) : (
+              <ChevronDown size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+            )}
+            <Layers size={13.5} style={{ flexShrink: 0 }} />
+            <span>{t("workspace.projectsGroup")}</span>
+            <span className="hm-sidebar-sec-count">{workspace.projects.length}</span>
           </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 1, flexShrink: 0 }}>
+            {gitInstalled && (
+              <button
+                type="button"
+                data-section-action="clone"
+                className="hm-sidebar-sec-btn"
+                title={t("remoteExtra.cloneBtn")}
+                onClick={() => setCloneDialogOpen(true)}
+              >
+                <GitBranch size={13} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-section-action="add-project"
+              className="hm-sidebar-sec-btn"
+              title={t("workspace.addProject")}
+              onClick={() => void pickFolder()}
+            >
+              <Plus size={14} strokeWidth={2.2} />
+            </button>
+          </div>
         </div>
       </div>
 
       {!workspace.projectsCollapsed && (
         <div
           style={{
-            flex: "0 1 auto",
-            minHeight: 0,
+            flex: "0 0 auto",
             display: "flex",
             flexDirection: "column",
-            overflow: "auto",
           }}
         >
           {workspace.projects.length === 0 ? (
@@ -604,6 +631,153 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                 dragState?.group === "projects" &&
                 idx === workspace.projects.length - 1 &&
                 dragState.overIndex === workspace.projects.length;
+              const treeLayoutKey = `${workspace.filesFirst ? 1 : 0}:${workspace.filesCollapsed ? 1 : 0}:${workspace.files.length}:${idx}:${rawUiFontSize ?? 0}`;
+
+              const projectRowNode = (
+                <div
+                  ref={(el) => {
+                    if (el) projectRowRefs.current.set(p.id, el);
+                    else projectRowRefs.current.delete(p.id);
+                  }}
+                  data-testid={`sidebar-project-${p.id}`}
+                  className="hm-sidebar-project-row"
+                  onPointerDown={(e) => startPointerDrag(e, "projects", p.id)}
+                  onClick={() => {
+                    if (dragJustFinishedRef.current) return;
+                    setFocusedEntry({ project: p.id });
+                    if (isActive && !p.missing) {
+                      toggleExpandedProject(p.id);
+                    } else {
+                      void activateEntry({ project: p.id }, { forceExpand: true });
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setFocusedEntry({ project: p.id });
+                    setCtxMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      target: { kind: "project", entry: p },
+                    });
+                  }}
+                  title={p.missing ? `${p.path}（${t("workspace.pathMissing")}）` : p.path}
+                  style={{
+                    height: "var(--sidebar-project-row-height)",
+                    margin: isExpanded ? 0 : "1px 5px",
+                    padding: "0 8px 0 6px",
+                    borderRadius: "var(--radius-control)",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 5,
+                    cursor: "pointer",
+                    flexShrink: 0,
+                    position: "relative",
+                    background: isExpanded
+                      ? "linear-gradient(var(--bg-selection), var(--bg-selection)), var(--bg-surface-solid)"
+                      : isActive
+                        ? "var(--bg-selection)"
+                        : isFocused
+                          ? "var(--bg-hover)"
+                          : "transparent",
+                    border: isActive
+                      ? "1px solid var(--info-border)"
+                      : "1px solid transparent",
+                    opacity:
+                      dragState?.draggingId === p.id
+                        ? 0.45
+                        : p.missing
+                          ? 0.55
+                          : 1,
+                    transition: "background 0.14s ease, border-color 0.14s ease",
+                  }}
+                  onMouseEnter={(e) => {
+                    if (!isActive) e.currentTarget.style.background = "var(--bg-hover)";
+                  }}
+                  onMouseLeave={(e) => {
+                    if (!isActive) {
+                      e.currentTarget.style.background = isFocused
+                        ? "var(--bg-hover)"
+                        : "transparent";
+                    }
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 14,
+                      display: "inline-flex",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {p.missing ? null : isExpanded ? (
+                      <ChevronDown size={13} color="var(--text-secondary)" />
+                    ) : (
+                      <ChevronRight size={13} color="var(--text-secondary)" />
+                    )}
+                  </span>
+
+                  {p.missing ? (
+                    <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
+                  ) : showGitMeta ? (
+                    <GitBranch size={13} color="var(--git-modified)" style={{ flexShrink: 0 }} />
+                  ) : (
+                    <Folder size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                  )}
+
+                  <span
+                    style={{
+                      fontSize: "var(--font-size-ui)",
+                      fontWeight: isActive ? 600 : 500,
+                      color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {p.name}
+                  </span>
+
+                  {parentHint && (
+                    <span
+                      style={{
+                        fontSize: "var(--font-size-ui-xs)",
+                        color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        flexShrink: 1,
+                      }}
+                    >
+                      {parentHint}
+                    </span>
+                  )}
+
+                  <span style={{ flex: 1 }} />
+
+                  {isExpanded && activeProjectStore && (
+                    <CollapseDirsButton store={activeProjectStore} />
+                  )}
+
+                  {p.missing && (
+                    <span
+                      style={{
+                        fontSize: "var(--font-size-ui-xs)",
+                        color: "var(--warning)",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {t("workspace.pathMissing")}
+                    </span>
+                  )}
+
+                  {isDirty && (
+                    <span
+                      className="hm-dirty-dot"
+                      title="包含未保存的文件"
+                    />
+                  )}
+                </div>
+              );
 
               return (
                 <React.Fragment key={p.id}>
@@ -614,155 +788,23 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                     style={{
                       display: "flex",
                       flexDirection: "column",
-                      flex: isExpanded ? "0 1 auto" : "0 0 auto",
-                      minHeight: isExpanded ? 0 : undefined,
-                      overflow: isExpanded ? "hidden" : undefined,
+                      flex: "0 0 auto",
                     }}
                   >
-                    <div
-                      ref={(el) => {
-                        if (el) projectRowRefs.current.set(p.id, el);
-                        else projectRowRefs.current.delete(p.id);
-                      }}
-                      data-testid={`sidebar-project-${p.id}`}
-                      onPointerDown={(e) => startPointerDrag(e, "projects", p.id)}
-                      onClick={() => {
-                        if (dragJustFinishedRef.current) return;
-                        setFocusedEntry({ project: p.id });
-                        if (isActive && !p.missing) {
-                          toggleExpandedProject(p.id);
-                        } else {
-                          void activateEntry({ project: p.id }, { forceExpand: true });
-                        }
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setFocusedEntry({ project: p.id });
-                        setCtxMenu({
-                          x: e.clientX,
-                          y: e.clientY,
-                          target: { kind: "project", entry: p },
-                        });
-                      }}
-                      title={p.missing ? `${p.path}（${t("workspace.pathMissing")}）` : p.path}
-                      style={{
-                        height: "var(--sidebar-project-row-height)",
-                        margin: "1px 5px",
-                        padding: "0 8px 0 6px",
-                        borderRadius: "var(--radius-control)",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                        cursor: "pointer",
-                        flexShrink: 0,
-                        position: isExpanded ? "sticky" : "relative",
-                        top: isExpanded ? 2 : undefined,
-                        zIndex: isExpanded ? 2 : undefined,
-                        background: isActive
-                          ? "var(--bg-selection)"
-                          : isFocused
-                            ? "var(--bg-hover)"
-                            : "transparent",
-                        border: isActive
-                          ? "1px solid var(--info-border)"
-                          : "1px solid transparent",
-                        opacity:
-                          dragState?.draggingId === p.id
-                            ? 0.45
-                            : p.missing
-                              ? 0.55
-                              : 1,
-                        transition: "background 0.14s ease, border-color 0.14s ease",
-                      }}
-                      onMouseEnter={(e) => {
-                        if (!isActive) e.currentTarget.style.background = "var(--bg-hover)";
-                      }}
-                      onMouseLeave={(e) => {
-                        if (!isActive) {
-                          e.currentTarget.style.background = isFocused
-                            ? "var(--bg-hover)"
-                            : "transparent";
-                        }
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 14,
-                          display: "inline-flex",
-                          justifyContent: "center",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {p.missing ? null : isExpanded ? (
-                          <ChevronDown size={13} color="var(--text-secondary)" />
-                        ) : (
-                          <ChevronRight size={13} color="var(--text-secondary)" />
-                        )}
-                      </span>
-
-                      {p.missing ? (
-                        <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
-                      ) : showGitMeta ? (
-                        <GitBranch size={13} color="var(--git-modified)" style={{ flexShrink: 0 }} />
-                      ) : (
-                        <Folder size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-                      )}
-
-                      <span
-                        style={{
-                          fontSize: "var(--font-size-ui)",
-                          fontWeight: isActive ? 600 : 500,
-                          color: isActive ? "var(--bg-selection-text)" : "var(--text-bright)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {p.name}
-                      </span>
-
-                      {parentHint && (
-                        <span
-                          style={{
-                            fontSize: "var(--font-size-ui-xs)",
-                            color: isActive ? "var(--bg-selection-subtext)" : "var(--text-muted)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            flexShrink: 1,
-                          }}
-                        >
-                          {parentHint}
-                        </span>
-                      )}
-
-                      <span style={{ flex: 1 }} />
-
-                      {p.missing && (
-                        <span
-                          style={{
-                            fontSize: "var(--font-size-ui-xs)",
-                            color: "var(--warning)",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {t("workspace.pathMissing")}
-                        </span>
-                      )}
-
-                      {isDirty && (
-                        <span
-                          className="hm-dirty-dot"
-                          title="包含未保存的文件"
-                        />
-                      )}
-                    </div>
+                    {isExpanded ? (
+                      <div className="hm-sidebar-project-sticky">{projectRowNode}</div>
+                    ) : (
+                      projectRowNode
+                    )}
 
                     {/* Accordion Embedded Project Tree (only for the single expanded active project) */}
                     {isExpanded && activeProjectStore && (
                       <ProjectTree
                         store={activeProjectStore}
                         gitAvailable={gitAvailable}
+                        scrollContainerRef={sidebarScrollRef}
+                        stickyTopOffset={stickyProjectTreeOffset}
+                        layoutKey={treeLayoutKey}
                       />
                     )}
                   </div>
@@ -788,72 +830,64 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
       style={{
         display: "flex",
         flexDirection: "column",
-        flex: workspace.filesCollapsed
-          ? "0 0 auto"
-          : anyProjectTreeExpanded
-            ? "0 0 auto"
-            : "0 1 auto",
-        maxHeight:
-          workspace.filesCollapsed || workspace.projectsCollapsed
-            ? "100%"
-            : anyProjectTreeExpanded
-              ? "40%"
-              : undefined,
-        minHeight: workspace.filesCollapsed ? undefined : 43,
-        marginTop: isSecondSection ? 8 : 2,
-        overflow: "hidden",
+        flex: "0 0 auto",
+        marginTop: isSecondSection ? 8 : 0,
       }}
     >
-      <div
-        data-testid="sidebar-section-header-files"
-        className={`hm-sidebar-sec-header is-files${sectionDrag ? " is-grabbing" : ""}${sectionDrag?.dragging === "files" ? " is-dragging" : ""}`}
-        onPointerDown={(e) => startSectionDrag(e, "files")}
-        title={t("workspace.sectionDragHint")}
-      >
-        <button
-          type="button"
-          className="hm-sidebar-sec-toggle"
-          onClick={() => {
-            if (sectionDragJustFinishedRef.current) return;
-            toggleFilesCollapsed();
-          }}
+      <div className="hm-sidebar-sec-sticky">
+        <div
+          data-testid="sidebar-section-header-files"
+          className={`hm-sidebar-sec-header is-files${sectionDrag ? " is-grabbing" : ""}${sectionDrag?.dragging === "files" ? " is-dragging" : ""}`}
+          onPointerDown={(e) => startSectionDrag(e, "files")}
+          title={t("workspace.sectionDragHint")}
         >
-          <GripVertical size={12} className="hm-sidebar-sec-grip" />
-          {workspace.filesCollapsed ? (
-            <ChevronRight size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
-          ) : (
-            <ChevronDown size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
-          )}
-          <Files size={13.5} style={{ flexShrink: 0 }} />
-          <span>{t("workspace.filesGroup")}</span>
-          <span className="hm-sidebar-sec-count">{workspace.files.length}</span>
-        </button>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 1 }}>
           <button
             type="button"
-            data-section-action="open-file"
-            data-testid="open-loose-file-btn"
-            className="hm-sidebar-sec-btn"
-            title={t("workspace.addFile")}
-            onClick={() => void pickFiles()}
+            data-testid="sidebar-section-toggle-files"
+            className="hm-sidebar-sec-toggle"
+            aria-expanded={!workspace.filesCollapsed}
+            onClick={() => {
+              if (sectionDragJustFinishedRef.current) return;
+              toggleFilesCollapsed();
+            }}
           >
-            <FolderOpen size={12.5} />
+            <GripVertical size={12} className="hm-sidebar-sec-grip" />
+            {workspace.filesCollapsed ? (
+              <ChevronRight size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+            ) : (
+              <ChevronDown size={13} strokeWidth={2.2} style={{ flexShrink: 0, opacity: 0.9 }} />
+            )}
+            <Files size={13.5} style={{ flexShrink: 0 }} />
+            <span>{t("workspace.filesGroup")}</span>
+            <span className="hm-sidebar-sec-count">{workspace.files.length}</span>
           </button>
-          <button
-            type="button"
-            data-section-action="new-temp-file"
-            data-testid="create-temp-file-btn"
-            className="hm-sidebar-sec-btn"
-            title={t("workspace.newTempFile")}
-            onClick={() => void createTempFile()}
-          >
-            <Plus size={14} strokeWidth={2.2} />
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 1, flexShrink: 0 }}>
+            <button
+              type="button"
+              data-section-action="open-file"
+              data-testid="open-loose-file-btn"
+              className="hm-sidebar-sec-btn"
+              title={t("workspace.addFile")}
+              onClick={() => void pickFiles()}
+            >
+              <FolderOpen size={12.5} />
+            </button>
+            <button
+              type="button"
+              data-section-action="new-temp-file"
+              data-testid="create-temp-file-btn"
+              className="hm-sidebar-sec-btn"
+              title={t("workspace.newTempFile")}
+              onClick={() => void createTempFile()}
+            >
+              <Plus size={14} strokeWidth={2.2} />
+            </button>
+          </div>
         </div>
       </div>
 
       {!workspace.filesCollapsed && (
-        <div style={{ overflow: "auto", flex: "0 1 auto", minHeight: 0 }}>
+        <div style={{ flex: "0 0 auto", display: "flex", flexDirection: "column" }}>
           {workspace.files.length === 0 ? (
             <div
               style={{
@@ -1031,15 +1065,20 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
 
   return (
     <div
+      ref={sidebarScrollRef}
+      data-testid="workspace-sidebar-scroll"
       tabIndex={0}
       onKeyDown={handleSidebarKeyDown}
       style={{
         display: "flex",
         flexDirection: "column",
         height: "100%",
+        position: "relative",
         background: "transparent",
         outline: "none",
-        overflow: "hidden",
+        overflowY: "auto",
+        overflowX: "hidden",
+        paddingBottom: 12,
       }}
     >
       {sectionDrag?.dropSide === "before" && (

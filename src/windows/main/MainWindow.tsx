@@ -1279,7 +1279,7 @@ export const MainWindow: React.FC = () => {
             position: "fixed",
             inset: 0,
             zIndex: 4000,
-            background: "rgba(53, 116, 240, 0.14)",
+            background: "var(--accent-soft)",
             border: "2px dashed var(--accent)",
             display: "flex",
             flexDirection: "column",

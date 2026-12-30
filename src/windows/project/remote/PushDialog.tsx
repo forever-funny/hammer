@@ -254,7 +254,7 @@ export const PushDialog: React.FC<Props> = ({ store }) => {
               type="checkbox"
               checked={pushTags}
               onChange={(e) => setPushTags(e.target.checked)}
-              style={{ accentColor: "#3574f0" }}
+              style={{ accentColor: "var(--accent)" }}
             />
             {t("remote.pushTags")}
           </label>

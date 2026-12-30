@@ -5,13 +5,13 @@ import { useNotifications, type NotificationItem } from "@/stores/notifications"
 function LevelIcon({ level }: { level: NotificationItem["level"] }) {
   switch (level) {
     case "success":
-      return <CheckCircle2 size={15} color="#59a869" />;
+      return <CheckCircle2 size={15} color="var(--success)" />;
     case "warning":
-      return <AlertTriangle size={15} color="#e0a84c" />;
+      return <AlertTriangle size={15} color="var(--warning)" />;
     case "error":
-      return <AlertCircle size={15} color="#db5c5c" />;
+      return <AlertCircle size={15} color="var(--danger)" />;
     default:
-      return <Info size={15} color="#548af7" />;
+      return <Info size={15} color="var(--accent)" />;
   }
 }
 
