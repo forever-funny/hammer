@@ -1,8 +1,9 @@
 name: Release Windows App
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -14,12 +15,28 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
+
+      - name: Verify tag matches app version
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          TAG_VERSION="${TAG#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          TAURI_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VERSION="$(node -e "const fs = require('fs'); const m = fs.readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version\s*=\s*\"([^\"]+)\"/m); console.log(m ? m[1] : '');")"
+          echo "tag=$TAG_VERSION package=$PKG_VERSION tauri=$TAURI_VERSION cargo=$CARGO_VERSION"
+          if [[ "$TAG_VERSION" != "$PKG_VERSION" || "$TAG_VERSION" != "$TAURI_VERSION" || "$TAG_VERSION" != "$CARGO_VERSION" ]]; then
+            echo "::error::Tag version ($TAG_VERSION) does not match project versions (package.json=$PKG_VERSION, tauri.conf.json=$TAURI_VERSION, Cargo.toml=$CARGO_VERSION)."
+            exit 1
+          fi
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -32,6 +49,114 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Generate release notes from commits
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          PREV_TAG="$(git describe --tags --abbrev=0 --match "v*" "${TAG}^" 2>/dev/null || true)"
+          if [[ -n "$PREV_TAG" ]]; then
+            RANGE="${PREV_TAG}..${TAG}"
+          else
+            RANGE="${TAG}"
+          fi
+
+          features=""
+          fixes=""
+          perfs=""
+          refactors=""
+          docs=""
+          tests=""
+          build_ci=""
+          others=""
+
+          RE_RELEASE='^chore\(release\):'
+          RE_FEAT='^feat(\([^)]*\))?!?:'
+          RE_FIX='^fix(\([^)]*\))?!?:'
+          RE_PERF='^perf(\([^)]*\))?!?:'
+          RE_REFACTOR='^refactor(\([^)]*\))?!?:'
+          RE_DOCS='^docs(\([^)]*\))?!?:'
+          RE_TEST='^test(\([^)]*\))?!?:'
+          RE_BUILD_CI='^(build|ci)(\([^)]*\))?!?:'
+
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            [[ -z "$line" ]] && continue
+            [[ "$line" =~ $RE_RELEASE ]] && continue
+            entry="- ${line}"$'\n'
+            if [[ "$line" =~ $RE_FEAT ]]; then
+              features+="$entry"
+            elif [[ "$line" =~ $RE_FIX ]]; then
+              fixes+="$entry"
+            elif [[ "$line" =~ $RE_PERF ]]; then
+              perfs+="$entry"
+            elif [[ "$line" =~ $RE_REFACTOR ]]; then
+              refactors+="$entry"
+            elif [[ "$line" =~ $RE_DOCS ]]; then
+              docs+="$entry"
+            elif [[ "$line" =~ $RE_TEST ]]; then
+              tests+="$entry"
+            elif [[ "$line" =~ $RE_BUILD_CI ]]; then
+              build_ci+="$entry"
+            else
+              others+="$entry"
+            fi
+          done < <(git -c core.quotepath=false log --no-merges --pretty=format:"%s (%h)" "$RANGE")
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            echo "## What's Changed"
+            echo ""
+            if [[ -n "$features" ]]; then
+              printf "### Features\n%s\n" "$features"
+            fi
+            if [[ -n "$fixes" ]]; then
+              printf "### Bug Fixes\n%s\n" "$fixes"
+            fi
+            if [[ -n "$perfs" ]]; then
+              printf "### Performance\n%s\n" "$perfs"
+            fi
+            if [[ -n "$refactors" ]]; then
+              printf "### Refactor\n%s\n" "$refactors"
+            fi
+            if [[ -n "$docs" ]]; then
+              printf "### Documentation\n%s\n" "$docs"
+            fi
+            if [[ -n "$tests" ]]; then
+              printf "### Tests\n%s\n" "$tests"
+            fi
+            if [[ -n "$build_ci" ]]; then
+              printf "### Build & CI\n%s\n" "$build_ci"
+            fi
+            if [[ -n "$others" ]]; then
+              printf "### Other Changes\n%s\n" "$others"
+            fi
+            if [[ -z "${features}${fixes}${perfs}${refactors}${docs}${tests}${build_ci}${others}" ]]; then
+              echo "- Maintenance release"
+              echo ""
+            fi
+            if [[ -n "$PREV_TAG" ]]; then
+              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > "$NOTES_FILE"
+
+          cat "$NOTES_FILE"
+
+      - name: Create or update draft release
+        id: create_release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Hammer ${TAG}" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" --draft --title "Hammer ${TAG}" --notes-file "$NOTES_FILE"
+          fi
+          RELEASE_ID="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
+          echo "id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
       - name: Build Tauri app and upload to Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -40,5 +165,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseId: ${{ github.event.release.id }}
+          releaseId: ${{ steps.create_release.outputs.id }}
           args: --verbose
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --draft=false
