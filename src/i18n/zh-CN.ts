@@ -143,6 +143,7 @@ export const zhCN = {
     closeAllTabs: "关闭全部标签",
     closeRightTabs: "关闭右侧标签",
     unsavedTitle: "文件尚未保存",
+    unsavedIndicator: "未保存的修改",
     unsavedMessage: "「{{name}}」有未保存的修改，关闭前是否保存？",
     saved: "已保存",
     savedAll: "已保存全部文件",

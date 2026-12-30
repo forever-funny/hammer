@@ -267,4 +267,54 @@ describe("Unified EditorTabsBar (projects + loose/temp files)", () => {
     expect(screen.getByTestId(`editor-tab-${looseReadmeKey}`).textContent).toContain("docs");
     expect(screen.getByTestId(`editor-tab-${uniqueKey}`).textContent).toBe("Unique.java");
   });
+
+  it("renders combined dirty indicator (colored icon + dedicated dot) for both project and loose/temp tabs without inline bullet text", async () => {
+    const storeP1 = getOrCreateProjectStore("p1");
+    await storeP1.getState().openFile("src/Alpha.java");
+    await storeP1.getState().openFile("src/Clean.java");
+    storeP1.getState().updateTabText("file:src/Alpha.java", "modified content");
+
+    await useWorkspaceStore.getState().activateEntry({ file: "temp-1" });
+    await useWorkspaceStore.getState().activateEntry({ file: "f-notes" });
+    useDirtyRegistry.getState().setFileDirty("temp-1", true);
+
+    render(<EditorTabsBar activeProjectStore={storeP1} />);
+
+    const dirtyProjKey = makeProjectTabKey("p1", "file:src/Alpha.java");
+    const cleanProjKey = makeProjectTabKey("p1", "file:src/Clean.java");
+    const dirtyLooseKey = makeLooseTabKey("temp-1");
+    const cleanLooseKey = makeLooseTabKey("f-notes");
+
+    const dirtyProjTab = screen.getByTestId(`editor-tab-${dirtyProjKey}`);
+    const cleanProjTab = screen.getByTestId(`editor-tab-${cleanProjKey}`);
+    const dirtyLooseTab = screen.getByTestId(`editor-tab-${dirtyLooseKey}`);
+    const cleanLooseTab = screen.getByTestId(`editor-tab-${cleanLooseKey}`);
+
+    // Dirty flags & CSS class
+    expect(dirtyProjTab).toHaveAttribute("data-dirty", "true");
+    expect(dirtyProjTab).toHaveClass("is-dirty");
+    expect(cleanProjTab).toHaveAttribute("data-dirty", "false");
+    expect(cleanProjTab).not.toHaveClass("is-dirty");
+
+    expect(dirtyLooseTab).toHaveAttribute("data-dirty", "true");
+    expect(dirtyLooseTab).toHaveClass("is-dirty");
+    expect(cleanLooseTab).toHaveAttribute("data-dirty", "false");
+    expect(cleanLooseTab).not.toHaveClass("is-dirty");
+
+    // Inline "•" bullet is removed from filenames so ellipsis truncation never hides dirty state
+    expect(dirtyProjTab.textContent).toBe("Alpha.java");
+    expect(dirtyLooseTab.textContent).toBe("unknown-001");
+
+    // Dedicated dirty dot rendered inside close button only for dirty tabs
+    expect(screen.getByTestId(`editor-tab-dirty-dot-${dirtyProjKey}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`editor-tab-dirty-dot-${cleanProjKey}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId(`editor-tab-dirty-dot-${dirtyLooseKey}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`editor-tab-dirty-dot-${cleanLooseKey}`)).not.toBeInTheDocument();
+
+    // Left file icons use --dirty-indicator when dirty
+    expect(dirtyProjTab.querySelector("svg")).toHaveAttribute("stroke", "var(--dirty-indicator)");
+    expect(cleanProjTab.querySelector("svg")).toHaveAttribute("stroke", "var(--text-secondary)");
+    expect(dirtyLooseTab.querySelector("svg")).toHaveAttribute("stroke", "var(--dirty-indicator)");
+    expect(cleanLooseTab.querySelector("svg")).toHaveAttribute("stroke", "var(--text-secondary)");
+  });
 });

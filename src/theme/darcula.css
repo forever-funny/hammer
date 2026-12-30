@@ -73,8 +73,12 @@
 
   --success: #2a7e49;
 
+  /* Unsaved / Dirty Indicator (Warm Amber) */
+  --dirty-indicator: #d97706;
+  --dirty-indicator-glow: rgba(217, 119, 6, 0.24);
+
   /* Soft Diffused Shadows */
-  --shadow-panel: 0 6px 22px rgba(68, 54, 36, 0.07), 0 1px 3px rgba(68, 54, 36, 0.05);
+  --shadow-panel: 0 3px 12px rgba(68, 54, 36, 0.06), 0 1px 2px rgba(68, 54, 36, 0.04);
   --shadow-card: 0 2px 10px rgba(68, 54, 36, 0.05), 0 1px 2px rgba(68, 54, 36, 0.04);
   --shadow-btn: 0 1px 2px rgba(68, 54, 36, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --shadow-btn-primary: 0 2px 8px rgba(59, 110, 201, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28);
@@ -155,10 +159,13 @@
   --sidebar-file-badge-fg: #ffffff;
   --sidebar-file-glow: 0 4px 12px rgba(217, 119, 6, 0.20);
 
-  --topbar-height: 44px;
-  --statusbar-height: 28px;
-  --workspace-gap: 7px;
+  --topbar-height: 40px;
+  --statusbar-height: 25px;
+  --workspace-gap: 2px;
+  --workspace-padding: 2px;
 
+  --radius-workspace-panel: 6px;
+  --radius-statusbar: 5px;
   --radius-panel: 12px;
   --radius-card: 10px;
   --radius-control: 8px;
@@ -237,8 +244,12 @@
 
   --success: #63b075;
 
+  /* Unsaved / Dirty Indicator (Warm Amber) */
+  --dirty-indicator: #f0a848;
+  --dirty-indicator-glow: rgba(240, 168, 72, 0.28);
+
   /* Deep Soft Shadows */
-  --shadow-panel: 0 10px 30px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24);
+  --shadow-panel: 0 4px 16px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.18);
   --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.18);
   --shadow-btn: 0 1px 3px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 248, 238, 0.08);
   --shadow-btn-primary: 0 2px 10px rgba(75, 124, 212, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.22);
@@ -352,7 +363,7 @@ body,
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
-  border-radius: var(--radius-panel);
+  border-radius: var(--radius-workspace-panel);
   box-shadow: var(--shadow-panel), var(--glass-highlight);
   overflow: hidden;
 }
@@ -366,13 +377,22 @@ body,
   box-shadow: var(--shadow-card), var(--glass-highlight);
 }
 
-/* Sleek Invisible-Until-Hover Split Resizers */
+/* Sleek Invisible-Until-Hover Split Resizers (with expanded hit target) */
 .hm-resizer-v {
   width: var(--workspace-gap);
   cursor: col-resize;
   flex-shrink: 0;
   position: relative;
+  z-index: 15;
   background: transparent;
+}
+.hm-resizer-v::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
 }
 .hm-resizer-v::after {
   content: "";
@@ -398,7 +418,16 @@ body,
   cursor: row-resize;
   flex-shrink: 0;
   position: relative;
+  z-index: 15;
   background: transparent;
+}
+.hm-resizer-h::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  bottom: -3px;
 }
 .hm-resizer-h::after {
   content: "";
@@ -423,7 +452,7 @@ body,
 .hm-sidebar-sec-header {
   position: relative;
   height: 34px;
-  margin: 4px 6px 5px;
+  margin: 4px 5px 4px;
   padding: 0 7px 0 12px;
   border-radius: 9px;
   display: flex;
@@ -704,6 +733,43 @@ body,
   color: var(--text-bright);
   font-weight: 600;
   box-shadow: var(--shadow-btn);
+}
+
+/* Unified Editor Tab & Sidebar Dirty Indicator */
+.hm-editor-tab-close {
+  position: relative;
+}
+.hm-dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dirty-indicator);
+  box-shadow: 0 0 0 2px var(--dirty-indicator-glow);
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.hm-editor-tab-close-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.hm-editor-tab.is-dirty .hm-editor-tab-close-icon {
+  opacity: 0;
+  transform: scale(0.75);
+}
+.hm-editor-tab.is-dirty:hover .hm-dirty-dot,
+.hm-editor-tab.is-dirty .hm-editor-tab-close:focus-visible .hm-dirty-dot {
+  opacity: 0;
+  transform: scale(0.6);
+}
+.hm-editor-tab.is-dirty:hover .hm-editor-tab-close-icon,
+.hm-editor-tab.is-dirty .hm-editor-tab-close:focus-visible .hm-editor-tab-close-icon {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .hm-input {

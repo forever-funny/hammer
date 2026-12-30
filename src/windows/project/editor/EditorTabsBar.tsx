@@ -100,15 +100,20 @@ const ProjectTabChip: React.FC<ProjectTabChipProps> = ({
     return liveStatus.entries.find((e) => e.path === tab.relPath)?.status;
   }, [isGitProject, tab.tabKind, tab.relPath, liveStatus]);
 
-  const tooltip = projectEntry
+  const baseTooltip = projectEntry
     ? `${projectEntry.name} · ${tab.relPath}`
     : tab.relPath;
+  const tooltip = isDirty
+    ? `${baseTooltip} · ${t("editor.unsavedIndicator")}`
+    : baseTooltip;
 
   return (
     <div
       ref={tabRef}
       data-testid={`editor-tab-${tab.key}`}
       data-active={isActive ? "true" : "false"}
+      data-dirty={isDirty ? "true" : "false"}
+      className={isDirty ? "hm-editor-tab is-dirty" : "hm-editor-tab"}
       title={tooltip}
       onClick={onActivate}
       onMouseDown={(e) => {
@@ -122,9 +127,9 @@ const ProjectTabChip: React.FC<ProjectTabChipProps> = ({
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        height: 28,
-        padding: "0 10px",
-        borderRadius: "var(--radius-control)",
+        height: 26,
+        padding: "0 9px",
+        borderRadius: "var(--radius-sm)",
         cursor: "pointer",
         background: isActive ? "var(--bg-elevated)" : "transparent",
         border: isActive ? "1px solid var(--border-subtle)" : "1px solid transparent",
@@ -146,7 +151,11 @@ const ProjectTabChip: React.FC<ProjectTabChipProps> = ({
       {tab.tabKind === "diff" ? (
         <GitCompare size={13} color="var(--git-modified)" style={{ flexShrink: 0 }} />
       ) : (
-        <FileCode2 size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+        <FileCode2
+          size={13}
+          color={isDirty ? "var(--dirty-indicator)" : "var(--text-secondary)"}
+          style={{ flexShrink: 0 }}
+        />
       )}
       <span
         className={gitSt ? `git-status-${gitSt}` : ""}
@@ -161,7 +170,6 @@ const ProjectTabChip: React.FC<ProjectTabChipProps> = ({
         }}
       >
         {displayTitle}
-        {isDirty ? " •" : ""}
       </span>
       {disambiguation && (
         <span
@@ -181,9 +189,13 @@ const ProjectTabChip: React.FC<ProjectTabChipProps> = ({
       <button
         type="button"
         data-testid={`editor-tab-close-${tab.key}`}
-        className="hm-icon-btn"
+        className="hm-icon-btn hm-editor-tab-close"
         aria-label={t("editor.closeTab")}
-        title={t("editor.closeTab")}
+        title={
+          isDirty
+            ? `${t("editor.unsavedIndicator")} · ${t("editor.closeTab")}`
+            : t("editor.closeTab")
+        }
         style={{
           width: 18,
           height: 18,
@@ -196,7 +208,20 @@ const ProjectTabChip: React.FC<ProjectTabChipProps> = ({
           onClose();
         }}
       >
-        <X size={11} />
+        {isDirty ? (
+          <>
+            <span
+              data-testid={`editor-tab-dirty-dot-${tab.key}`}
+              className="hm-dirty-dot"
+              aria-hidden="true"
+            />
+            <span className="hm-editor-tab-close-icon">
+              <X size={11} />
+            </span>
+          </>
+        ) : (
+          <X size={11} />
+        )}
       </button>
     </div>
   );
@@ -242,15 +267,20 @@ const LooseFileTabChip: React.FC<LooseFileTabChipProps> = ({
         session.content?.kind === "text" &&
         session.currentText !== session.savedText),
   );
-  const tooltip = isTemp
+  const baseTooltip = isTemp
     ? `${displayName}（${t("workspace.tempFileLabel")}）`
     : fileEntry?.path || session?.path || displayName;
+  const tooltip = isDirty
+    ? `${baseTooltip} · ${t("editor.unsavedIndicator")}`
+    : baseTooltip;
 
   return (
     <div
       ref={tabRef}
       data-testid={`editor-tab-${tab.key}`}
       data-active={isActive ? "true" : "false"}
+      data-dirty={isDirty ? "true" : "false"}
+      className={isDirty ? "hm-editor-tab is-dirty" : "hm-editor-tab"}
       title={tooltip}
       onClick={onActivate}
       onMouseDown={(e) => {
@@ -264,9 +294,9 @@ const LooseFileTabChip: React.FC<LooseFileTabChipProps> = ({
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        height: 28,
-        padding: "0 10px",
-        borderRadius: "var(--radius-control)",
+        height: 26,
+        padding: "0 9px",
+        borderRadius: "var(--radius-sm)",
         cursor: "pointer",
         background: isActive ? "var(--bg-elevated)" : "transparent",
         border: isActive ? "1px solid var(--border-subtle)" : "1px solid transparent",
@@ -288,9 +318,17 @@ const LooseFileTabChip: React.FC<LooseFileTabChipProps> = ({
       {isMissing ? (
         <AlertTriangle size={13} color="var(--warning)" style={{ flexShrink: 0 }} />
       ) : isTemp ? (
-        <FilePenLine size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+        <FilePenLine
+          size={13}
+          color={isDirty ? "var(--dirty-indicator)" : "var(--accent)"}
+          style={{ flexShrink: 0 }}
+        />
       ) : (
-        <FileText size={13} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+        <FileText
+          size={13}
+          color={isDirty ? "var(--dirty-indicator)" : "var(--text-secondary)"}
+          style={{ flexShrink: 0 }}
+        />
       )}
       <span
         style={{
@@ -300,7 +338,6 @@ const LooseFileTabChip: React.FC<LooseFileTabChipProps> = ({
         }}
       >
         {displayName}
-        {isDirty ? " •" : ""}
       </span>
       {disambiguation && (
         <span
@@ -320,9 +357,13 @@ const LooseFileTabChip: React.FC<LooseFileTabChipProps> = ({
       <button
         type="button"
         data-testid={`editor-tab-close-${tab.key}`}
-        className="hm-icon-btn"
+        className="hm-icon-btn hm-editor-tab-close"
         aria-label={t("editor.closeTab")}
-        title={t("editor.closeTab")}
+        title={
+          isDirty
+            ? `${t("editor.unsavedIndicator")} · ${t("editor.closeTab")}`
+            : t("editor.closeTab")
+        }
         style={{
           width: 18,
           height: 18,
@@ -335,7 +376,20 @@ const LooseFileTabChip: React.FC<LooseFileTabChipProps> = ({
           onClose();
         }}
       >
-        <X size={11} />
+        {isDirty ? (
+          <>
+            <span
+              data-testid={`editor-tab-dirty-dot-${tab.key}`}
+              className="hm-dirty-dot"
+              aria-hidden="true"
+            />
+            <span className="hm-editor-tab-close-icon">
+              <X size={11} />
+            </span>
+          </>
+        ) : (
+          <X size={11} />
+        )}
       </button>
     </div>
   );
@@ -544,7 +598,7 @@ export const EditorTabsBar: React.FC<Props> = ({
     <div
       data-testid="editor-tabs-bar"
       style={{
-        height: 38,
+        height: 35,
         background: "var(--bg-panel-header)",
         borderBottom: "1px solid var(--border-subtle)",
         display: "flex",

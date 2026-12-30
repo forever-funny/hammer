@@ -647,7 +647,7 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                       title={p.missing ? `${p.path}（${t("workspace.pathMissing")}）` : p.path}
                       style={{
                         height: "var(--sidebar-project-row-height)",
-                        margin: "2px 6px",
+                        margin: "1px 5px",
                         padding: "0 8px 0 6px",
                         borderRadius: "var(--radius-control)",
                         display: "flex",
@@ -752,16 +752,9 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
 
                       {isDirty && (
                         <span
+                          className="hm-dirty-dot"
                           title="包含未保存的文件"
-                          style={{
-                            color: "var(--accent)",
-                            fontSize: "var(--font-size-ui-sm)",
-                            lineHeight: 1,
-                            flexShrink: 0,
-                          }}
-                        >
-                          ●
-                        </span>
+                        />
                       )}
                     </div>
 
@@ -921,7 +914,7 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
                     }
                     style={{
                       height: "var(--sidebar-file-row-height)",
-                      margin: "2px 6px",
+                      margin: "1px 5px",
                       padding: "0 8px 0 10px",
                       borderRadius: "var(--radius-control)",
                       display: "flex",
@@ -1019,16 +1012,9 @@ export const WorkspaceSidebar: React.FC<Props> = ({ activeProjectStore }) => {
 
                     {isDirty && (
                       <span
-                        title="未保存的修改"
-                        style={{
-                          color: "var(--accent)",
-                          fontSize: 12,
-                          lineHeight: 1,
-                          flexShrink: 0,
-                        }}
-                      >
-                        ●
-                      </span>
+                        className="hm-dirty-dot"
+                        title={t("editor.unsavedIndicator")}
+                      />
                     )}
                   </div>
                   {showDropAfter && (

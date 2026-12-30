@@ -814,7 +814,7 @@ export const MainWindow: React.FC = () => {
         width: "100%",
         height: "100%",
         background: "var(--bg-canvas)",
-        padding: "6px 7px",
+        padding: "var(--workspace-padding)",
         gap: "var(--workspace-gap)",
         position: "relative",
       }}

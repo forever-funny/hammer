@@ -346,7 +346,7 @@ export const StatusBar: React.FC<Props> = ({ activeProjectStore }) => {
         className="hm-panel-card"
         style={{
           height: "var(--statusbar-height)",
-          borderRadius: "var(--radius-card)",
+          borderRadius: "var(--radius-statusbar)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -506,7 +506,7 @@ export const StatusBar: React.FC<Props> = ({ activeProjectStore }) => {
                 {openMenu === "eol" && (
                   <div
                     className="hm-menu"
-                    style={{ position: "absolute", right: 0, bottom: 26, minWidth: 110 }}
+                    style={{ position: "absolute", right: 0, bottom: 24, minWidth: 110 }}
                   >
                     {(["LF", "CRLF"] as const).map((eol) => (
                       <button
@@ -539,7 +539,7 @@ export const StatusBar: React.FC<Props> = ({ activeProjectStore }) => {
                 {openMenu === "encoding" && (
                   <div
                     className="hm-menu"
-                    style={{ position: "absolute", right: 0, bottom: 26, minWidth: 220 }}
+                    style={{ position: "absolute", right: 0, bottom: 24, minWidth: 220 }}
                   >
                     <div style={{ padding: "4px 10px", fontSize: 11, color: "var(--text-muted)" }}>
                       {t("editor.reloadWithEncoding")}
@@ -595,7 +595,7 @@ export const StatusBar: React.FC<Props> = ({ activeProjectStore }) => {
                       style={{
                         position: "absolute",
                         right: 0,
-                        bottom: 26,
+                        bottom: 24,
                         minWidth: 160,
                         maxHeight: 280,
                         overflow: "auto",
