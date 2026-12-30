@@ -51,7 +51,11 @@
       "nsis": {
         "installMode": "both",
         "languages": ["SimpChinese", "English"],
-        "installerHooks": "windows/hooks.nsh"
+        "installerHooks": "windows/hooks.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/header.bmp",
+        "sidebarImage": "windows/sidebar.bmp"
       }
     }
   },
